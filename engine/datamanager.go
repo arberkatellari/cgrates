@@ -720,6 +720,52 @@ func (dm *DataManager) RemoveThreshold(ctx context.Context, tenant, id string) (
 	return
 }
 
+// GetSySlSubscriptions returns all saved Sy spending limit subscriptions, used by DiameterAgent to
+// recover them after a restart.
+func (dm *DataManager) GetSySlSubscriptions(ctx context.Context) ([]*utils.CGREvent, error) {
+	if dm == nil || dm.dbConns == nil {
+		return nil, utils.ErrNoDatabaseConn
+	}
+	db, _, err := dm.dbConns.GetConn(utils.MetaSySlSubscriptions)
+	if err != nil {
+		return nil, err
+	}
+	if db == nil {
+		return nil, utils.ErrNoDatabaseConn
+	}
+	return db.GetSySlSubscriptionsDrv(ctx)
+}
+
+// SetSySlSubscription saves or replaces a Sy spending limit subscription by tenant and ID.
+func (dm *DataManager) SetSySlSubscription(ctx context.Context, sub *utils.CGREvent) error {
+	if dm == nil || dm.dbConns == nil {
+		return utils.ErrNoDatabaseConn
+	}
+	db, _, err := dm.dbConns.GetConn(utils.MetaSySlSubscriptions)
+	if err != nil {
+		return err
+	}
+	if db == nil {
+		return utils.ErrNoDatabaseConn
+	}
+	return db.SetSySlSubscriptionDrv(ctx, sub)
+}
+
+// RemoveSySlSubscription deletes a saved Sy spending limit subscription.
+func (dm *DataManager) RemoveSySlSubscription(ctx context.Context, tenant, id string) error {
+	if dm == nil || dm.dbConns == nil {
+		return utils.ErrNoDatabaseConn
+	}
+	db, _, err := dm.dbConns.GetConn(utils.MetaSySlSubscriptions)
+	if err != nil {
+		return err
+	}
+	if db == nil {
+		return utils.ErrNoDatabaseConn
+	}
+	return db.RemoveSySlSubscriptionDrv(ctx, tenant, id)
+}
+
 func (dm *DataManager) GetThresholdProfile(ctx context.Context, tenant, id string, cacheRead, cacheWrite bool,
 	transactionID string) (th *utils.ThresholdProfile, err error) {
 	tntID := utils.ConcatenatedKey(tenant, id)

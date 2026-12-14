@@ -421,6 +421,30 @@ func (iDB *InternalDB) RemoveThresholdDrv(_ context.Context, tenant, id string) 
 	return
 }
 
+func (iDB *InternalDB) GetSySlSubscriptionsDrv(_ context.Context) ([]*utils.CGREvent, error) {
+	ids := iDB.db.GetItemIDs(utils.MetaSySlSubscriptions, "")
+	subs := make([]*utils.CGREvent, 0, len(ids))
+	for _, id := range ids {
+		if item, ok := iDB.db.Get(utils.MetaSySlSubscriptions, id); ok {
+			subs = append(subs, item.(*utils.CGREvent).Clone())
+		}
+	}
+	return subs, nil
+}
+
+func (iDB *InternalDB) SetSySlSubscriptionDrv(_ context.Context, sub *utils.CGREvent) error {
+	// Clone the subscription so the db doesn't keep the live pointer.
+	iDB.db.Set(utils.MetaSySlSubscriptions, utils.ConcatenatedKey(sub.Tenant, sub.ID), sub.Clone(),
+		nil, true, utils.NonTransactional)
+	return nil
+}
+
+func (iDB *InternalDB) RemoveSySlSubscriptionDrv(_ context.Context, tenant, id string) error {
+	iDB.db.Remove(utils.MetaSySlSubscriptions, utils.ConcatenatedKey(tenant, id),
+		true, utils.NonTransactional)
+	return nil
+}
+
 func (iDB *InternalDB) GetFilterDrv(_ context.Context, tenant, id string) (fltr *Filter, err error) {
 	x, ok := iDB.db.Get(utils.CacheFilters, utils.ConcatenatedKey(tenant, id))
 	if !ok || x == nil {

@@ -677,6 +677,37 @@ func (rs *RedisStorage) RemoveThresholdDrv(ctx context.Context, tenant, id strin
 	return rs.Cmd(nil, redisDEL, utils.ThresholdPrefix+utils.ConcatenatedKey(tenant, id))
 }
 
+func (rs *RedisStorage) GetSySlSubscriptionsDrv(_ context.Context) ([]*utils.CGREvent, error) {
+	var fields map[string]string
+	if err := rs.Cmd(&fields, redisHGETALL, utils.TBLSySlSubscriptions); err != nil {
+		return nil, err
+	}
+	subs := make([]*utils.CGREvent, 0, len(fields))
+	for id, value := range fields {
+		sub := new(utils.CGREvent)
+		if err := rs.ms.Unmarshal([]byte(value), sub); err != nil {
+			return nil, fmt.Errorf("decode Sy subscription %q: %w", id, err)
+		}
+		if id != utils.ConcatenatedKey(sub.Tenant, sub.ID) {
+			return nil, fmt.Errorf("Sy subscription %q has tenant %q and ID %q", id, sub.Tenant, sub.ID)
+		}
+		subs = append(subs, sub)
+	}
+	return subs, nil
+}
+
+func (rs *RedisStorage) SetSySlSubscriptionDrv(_ context.Context, sub *utils.CGREvent) error {
+	data, err := rs.ms.Marshal(sub)
+	if err != nil {
+		return err
+	}
+	return rs.Cmd(nil, redisHSET, utils.TBLSySlSubscriptions, utils.ConcatenatedKey(sub.Tenant, sub.ID), string(data))
+}
+
+func (rs *RedisStorage) RemoveSySlSubscriptionDrv(_ context.Context, tenant, id string) error {
+	return rs.Cmd(nil, redisHDEL, utils.TBLSySlSubscriptions, utils.ConcatenatedKey(tenant, id))
+}
+
 func (rs *RedisStorage) GetFilterDrv(ctx context.Context, tenant, id string) (r *Filter, err error) {
 	var values []byte
 	if err = rs.Cmd(&values, redisGET, utils.FilterPrefix+utils.ConcatenatedKey(tenant, id)); err != nil {

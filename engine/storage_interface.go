@@ -59,6 +59,9 @@ type DataDB interface {
 	GetThresholdDrv(context.Context, string, string) (*utils.Threshold, error)
 	SetThresholdDrv(context.Context, *utils.Threshold) error
 	RemoveThresholdDrv(context.Context, string, string) error
+	GetSySlSubscriptionsDrv(context.Context) ([]*utils.CGREvent, error)
+	SetSySlSubscriptionDrv(context.Context, *utils.CGREvent) error
+	RemoveSySlSubscriptionDrv(context.Context, string, string) error
 	SetRankingProfileDrv(ctx context.Context, rp *utils.RankingProfile) (err error)
 	GetRankingProfileDrv(ctx context.Context, tenant string, id string) (sq *utils.RankingProfile, err error)
 	RemRankingProfileDrv(ctx context.Context, tenant string, id string) (err error)
