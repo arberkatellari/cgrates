@@ -214,3 +214,8 @@ func (da *DNSAgent) handleQuestion(dnsDP utils.DataProvider, rply *dns.Msg, q *d
 	}
 	return
 }
+
+// V1PublishEvent is part of the AgentV1 methods, the event being handled only by the agents implementing it
+func (*DNSAgent) V1PublishEvent(context.Context, *utils.CGREvent, *string) error {
+	return utils.ErrNotImplemented
+}

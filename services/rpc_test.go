@@ -188,3 +188,35 @@ func TestAddInternalConnAgents(t *testing.T) {
 		t.Errorf("expected only the new agent called, received %d and %d calls, err: %v", okAgnt.calls, okAgnt2.calls, err)
 	}
 }
+
+type agentV1TestPublish struct{ calls int }
+
+func (a *agentV1TestPublish) V1PublishEvent(_ context.Context, _ *utils.CGREvent, reply *string) error {
+	a.calls++
+	*reply = utils.OK
+	return nil
+}
+
+func TestAgentV1PublishEvent(t *testing.T) {
+	cfg := config.NewDefaultCGRConfig()
+	cms := NewConnManagerService(cfg)
+	cms.cl = commonlisteners.NewCommonListenerS(nil)
+	cms.connMgr = engine.NewConnManager(cfg)
+	cms.connMgr.SetCache(engine.NewCacheS(cfg, nil, nil, nil, engine.NewLocker(cfg)))
+	cms.anz = NewAnalyzerService(cfg)
+	publish := func() error {
+		var reply string
+		return cms.ConnManager().Call(t.Context(), []string{utils.ConcatenatedKey(utils.MetaInternal, utils.MetaAgents)},
+			utils.AgentV1PublishEvent, &utils.CGREvent{Tenant: "cgrates.org", Event: map[string]any{utils.ID: "1001"},
+				APIOpts: map[string]any{utils.MetaEventSource: utils.MetaActions}}, &reply)
+	}
+	addAgents(t, cms, utils.RadiusAgent, new(agentV1TestOK)) // agent without PublishEvent
+	if err := publish(); err == nil || err.Error() != utils.ErrNotImplemented.Error() {
+		t.Errorf("expected %v, received %v", utils.ErrNotImplemented, err)
+	}
+	pubAgnt := new(agentV1TestPublish)
+	addAgents(t, cms, utils.DiameterAgent, pubAgnt)
+	if err := publish(); err != nil || pubAgnt.calls != 1 {
+		t.Errorf("expected the event published once, received %d calls, err: %v", pubAgnt.calls, err)
+	}
+}

@@ -2591,6 +2591,13 @@ const CGRATES_CFG_JSON = `
 		// 		"connIDs": ["*internal"]
 		// 	}
 		// ],
+		// "*agents": [		// connections to the agents (ie: DiameterAgent) for *publishEvent action: <""|*internal|$rpc_conns_id>
+		// 	{
+		// 		"tenant": "",
+		// 		"filterIDs": [],
+		// 		"connIDs": ["*internal"]
+		// 	}
+		// ],
 		// "*admins": [		// connections to AdminS for *dynamic actions: <""|*internal|$rpc_conns_id>
 		// 	{
 		// 		"tenant": "",

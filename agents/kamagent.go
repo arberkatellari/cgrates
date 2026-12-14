@@ -355,3 +355,8 @@ func (*KamailioAgent) V1DisconnectPeer(context.Context, *utils.DPRArgs, *string)
 func (*KamailioAgent) V1WarnDisconnect(context.Context, map[string]any, *string) error {
 	return utils.ErrNotImplemented
 }
+
+// V1PublishEvent is part of the AgentV1 methods, the event being handled only by the agents implementing it
+func (*KamailioAgent) V1PublishEvent(context.Context, *utils.CGREvent, *string) error {
+	return utils.ErrNotImplemented
+}

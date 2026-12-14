@@ -351,6 +351,7 @@ const (
 	MetaEFs                  = "*efs"
 	MetaERs                  = "*ers"
 	MetaAgents               = "*agents"
+	MetaAgentConnIDs         = "*agentConnIDs"
 	MetaRates                = "*rates"
 	MetaRateSOverwrite       = "*rateSOverwrite"
 	MetaOverwrite            = "*overwrite"
@@ -1062,6 +1063,7 @@ const (
 	MetaDynamicRate           = "*dynamicRate"
 	MetaDynamicIP             = "*dynamicIP"
 	MetaDynamicAction         = "*dynamicAction"
+	MetaPublishEvent          = "*publishEvent"
 
 	// Diktats Opts Fields
 	MetaBalancePath  = "*balancePath"
@@ -1606,6 +1608,7 @@ const (
 	AgentV1AlterSession      = "AgentV1.AlterSession"
 	AgentV1DisconnectPeer    = "AgentV1.DisconnectPeer"
 	AgentV1WarnDisconnect    = "AgentV1.WarnDisconnect"
+	AgentV1PublishEvent      = "AgentV1.PublishEvent"
 )
 
 // RegistrarS APIs

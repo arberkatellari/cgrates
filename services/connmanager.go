@@ -325,3 +325,8 @@ func (a *agentV1) DisconnectPeer(ctx context.Context, args *utils.DPRArgs, reply
 func (a *agentV1) WarnDisconnect(ctx context.Context, args map[string]any, reply *string) error {
 	return a.call(ctx, utils.AgentV1WarnDisconnect, args, reply)
 }
+
+// PublishEvent sends the event to the agents
+func (a *agentV1) PublishEvent(ctx context.Context, args *utils.CGREvent, reply *string) error {
+	return a.call(ctx, utils.AgentV1PublishEvent, args, reply)
+}
