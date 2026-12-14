@@ -2463,6 +2463,8 @@ const (
 	Snooze                  = "Snooze"
 	ThresholdConfig         = "Config"
 	OptsThresholdProfileIDs = "*thresholdProfileIDs"
+	OptsThresholdMessage    = "*thresholdMessage"
+	OptsThresholdID         = "*thresholdID"
 
 	// STIR
 	OptsStirATest              = "*stirATest"
