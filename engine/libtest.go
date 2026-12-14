@@ -703,7 +703,7 @@ var serviceReceivers = map[string]string{
 	utils.LoggerS:         "",
 	utils.RegistrarC:      "",
 	utils.AsteriskAgent:   "",
-	utils.DiameterAgent:   "",
+	utils.DiameterAgent:   utils.AgentV1,
 	utils.DNSAgent:        "",
 	utils.FreeSWITCHAgent: "",
 	utils.HTTPAgent:       "",

@@ -196,9 +196,29 @@ func (cfg *CGRConfig) checkConfigSanity() error {
 		if len(cfg.diameterAgentCfg.Listeners) == 0 {
 			return fmt.Errorf("<%s> no listeners defined", utils.DiameterAgent)
 		}
-		if len(cfg.diameterAgentCfg.Conns[utils.MetaSessionS]) == 0 {
+		if len(cfg.diameterAgentCfg.Conns[utils.MetaSessionS]) == 0 &&
+			!cfg.diameterAgentCfg.AllProcessorsWithOpt(utils.MetaSy, cfg.templates) { // Sy request processors do not use SessionS
 			return fmt.Errorf("<%s> no %s connections defined",
 				utils.DiameterAgent, utils.SessionS)
+		}
+		if cfg.diameterAgentCfg.HasProcessorsWithOpt(utils.MetaSy, cfg.templates) { // the policy counter statuses come from thresholds set via AdminS
+			for _, conn := range []struct{ typ, name string }{
+				{utils.MetaThresholds, utils.ThresholdS},
+				{utils.MetaAdminS, utils.AdminS},
+				{utils.MetaAccounts, utils.AccountS},
+			} {
+				if len(cfg.diameterAgentCfg.Conns[conn.typ]) == 0 {
+					return fmt.Errorf("<%s> request processors setting %s defined but no %s connections configured",
+						utils.DiameterAgent, utils.MetaOpts+utils.NestingSep+utils.MetaSy, conn.name)
+				}
+			}
+			for _, rp := range cfg.diameterAgentCfg.RequestProcessors { // the Sy session is handled by DiameterAgent, not by SessionS
+				if rp.HasOpt(utils.MetaSy, cfg.templates) &&
+					!rp.Flags.Has(utils.MetaNone) && !rp.Flags.Has(utils.MetaDryRun) {
+					return fmt.Errorf("<%s> request processor <%s> setting %s needs the %s or %s flag",
+						utils.DiameterAgent, rp.ID, utils.MetaOpts+utils.NestingSep+utils.MetaSy, utils.MetaNone, utils.MetaDryRun)
+				}
+			}
 		}
 		if len(cfg.diameterAgentCfg.ConnStatusStatQueueIDs) != 0 && len(cfg.diameterAgentCfg.Conns[utils.MetaStats]) == 0 {
 			return fmt.Errorf("<%s> stat_queue_ids defined but no %s connections configured",
@@ -215,6 +235,8 @@ func (cfg *CGRConfig) checkConfigSanity() error {
 			utils.MetaSessionS:   {utils.SessionS, cfg.sessionSCfg.Enabled},
 			utils.MetaStats:      {utils.StatS, cfg.statsCfg.Enabled},
 			utils.MetaThresholds: {utils.ThresholdS, cfg.thresholdSCfg.Enabled},
+			utils.MetaAdminS:     {utils.AdminS, cfg.admS.Enabled},
+			utils.MetaAccounts:   {utils.AccountS, cfg.accountSCfg.Enabled},
 		}
 		for connType, opts := range cfg.diameterAgentCfg.Conns {
 			for _, opt := range opts {

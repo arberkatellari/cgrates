@@ -41,26 +41,32 @@ func (s *DiameterAgent) Start(shutdown *utils.SyncedChan, registry *servmanager.
 			utils.ConnManager,
 			utils.CacheS,
 			utils.FilterS,
+			utils.DB,
 		},
 		s.cfg.GeneralCfg().ConnectTimeout)
 	if err != nil {
 		return err
 	}
 	caps := srvDeps[utils.CapS].(*CapService).Caps()
-	cm := srvDeps[utils.ConnManager].(*ConnManagerService).ConnManager()
+	cms := srvDeps[utils.ConnManager].(*ConnManagerService)
 	fs := srvDeps[utils.FilterS].(*FilterService).FilterS()
 	cacheS := srvDeps[utils.CacheS].(*CacheService)
+	dm := srvDeps[utils.DB].(*DBService).DataManager()
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.start(cacheS.CacheS(), fs, cm, caps, shutdown)
+	return s.start(cacheS.CacheS(), fs, cms, dm, caps, shutdown)
 }
 
-func (s *DiameterAgent) start(cache *engine.CacheS, filterS *engine.FilterS, cm *engine.ConnManager, caps *engine.Caps,
-	shutdown *utils.SyncedChan) error {
+func (s *DiameterAgent) start(cache *engine.CacheS,
+	filterS *engine.FilterS, cms *ConnManagerService, dm *engine.DataManager,
+	caps *engine.Caps, shutdown *utils.SyncedChan) error {
 	var err error
-	s.da, err = agents.NewDiameterAgent(s.cfg, cache, filterS, cm, caps)
+	s.da, err = agents.NewDiameterAgent(s.cfg, cache, filterS, cms.ConnManager(), caps, dm)
 	if err != nil {
+		return err
+	}
+	if err = cms.AddAgents(utils.DiameterAgent, s.da); err != nil {
 		return err
 	}
 	s.lstnrs = slices.Clone(s.cfg.DiameterAgentCfg().Listeners)
@@ -90,24 +96,27 @@ func (s *DiameterAgent) Reload(shutdown *utils.SyncedChan, registry *servmanager
 			utils.ConnManager,
 			utils.CacheS,
 			utils.FilterS,
+			utils.DB,
 		},
 		s.cfg.GeneralCfg().ConnectTimeout)
 	if err != nil {
 		return err
 	}
 	caps := srvDeps[utils.CapS].(*CapService).Caps()
-	cm := srvDeps[utils.ConnManager].(*ConnManagerService).ConnManager()
+	cms := srvDeps[utils.ConnManager].(*ConnManagerService)
 	fs := srvDeps[utils.FilterS].(*FilterService).FilterS()
 	cacheS := srvDeps[utils.CacheS].(*CacheService)
-	return s.start(cacheS.CacheS(), fs, cm, caps, shutdown)
+	dm := srvDeps[utils.DB].(*DBService).DataManager()
+	return s.start(cacheS.CacheS(), fs, cms, dm, caps, shutdown)
 }
 
 // Shutdown stops the service
-func (s *DiameterAgent) Shutdown(_ *servmanager.Registry) (err error) {
+func (s *DiameterAgent) Shutdown(registry *servmanager.Registry) (err error) {
 	s.mu.Lock()
 	close(s.stopChan)
 	s.da = nil
 	s.mu.Unlock()
+	registry.Lookup(utils.ConnManager).(*ConnManagerService).RemoveAgents(utils.DiameterAgent)
 	return // no shutdown for the momment
 }
 

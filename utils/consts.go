@@ -648,7 +648,9 @@ const (
 	IdxCombination         = "]["
 
 	MetaMemory           = "*memory"
+	MetaRemoteHost       = "*remoteHost"
 	MetaRemoteAddress    = "*remoteAddress"
+	MetaRemoteRealm      = "*remoteRealm"
 	Local                = "local"
 	TCP                  = "tcp"
 	UDP                  = "udp"
@@ -1003,6 +1005,11 @@ const (
 	MetaRAR = "*rar"
 	MetaDMR = "*dmr"
 	MetaCoA = "*coa"
+	MetaSLR = "*slr"
+	MetaSLA = "*sla"
+	MetaSTR = "*str"
+	MetaSTA = "*sta"
+	MetaSNR = "*snr"
 )
 
 // Services
@@ -1837,6 +1844,27 @@ const (
 	JanusAgent      = "JanusAgent"
 	PrometheusAgent = "PrometheusAgent"
 	DiamSessionID   = "Session-Id"
+)
+
+// DiameterAgent Sy
+const (
+	MetaSy = "*sy" // request option, set by the request fields, handling the message as part of a Sy session
+	SNR    = "SNR" // *vars.*cmd of the Spending-Status-Notification-Request built by DiameterAgent
+	SNA    = "SNA" // Spending-Status-Notification-Answer handler
+
+	SLRequestType             = "SL-Request-Type"
+	SyInitialRequest          = "0" // SL-Request-Type of the initial SLR
+	SyIntermediateRequest     = "1" // SL-Request-Type of the intermediate SLR
+	PolicyCounterIdentifier   = "Policy-Counter-Identifier"
+	PolicyCounterStatus       = "Policy-Counter-Status"
+	PolicyCounterStatusReport = "Policy-Counter-Status-Report"
+	ResultCode                = "Result-Code"
+
+	MetaPolicyCounters    = "*policyCounters"    // Sy session option holding the subscribed policy counters with their last reported statuses
+	MetaPolicyStatuses    = "*policyStatuses"    // Sy session option holding the statuses of the subscribed policy counters which have a threshold
+	MetaSyPolicies        = "*syPolicies"        // request option holding the filters of the policy counter statuses: *opts.*syPolicies.<Policy-Counter-Identifier>.<Policy-Counter-Status>
+	MetaSyDefaultPolicies = "*syDefaultPolicies" // request option holding the policies used when *syPolicies is not set, in the same format
+
 )
 
 // Google_API

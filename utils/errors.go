@@ -65,6 +65,9 @@ var (
 	ErrUnsupportedServiceID          = errors.New(UnsupportedServiceIDCaps)
 	ErrIPUnauthorized                = errors.New("IP_UNAUTHORIZED")
 	ErrIPAlreadyAllocated            = errors.New("IP_ALREADY_ALLOCATED")
+	ErrUnknownPolicyCounters         = errors.New("UNKNOWN_POLICY_COUNTERS")      // DIAMETER_ERROR_UNKNOWN_POLICY_COUNTERS: the SLR subscribes to unknown policy counters
+	ErrNoAvailablePolicyCounters     = errors.New("NO_AVAILABLE_POLICY_COUNTERS") // DIAMETER_ERROR_NO_AVAILABLE_POLICY_COUNTERS: no policy counter is available for the account
+	ErrInvalidSLRequestType          = errors.New("INVALID_SL_REQUEST_TYPE")      // DIAMETER_INVALID_AVP_VALUE: the SL-Request-Type does not match the Sy session state
 
 	ErrMap = map[string]error{
 		ErrNoMoreData.Error():              ErrNoMoreData,
