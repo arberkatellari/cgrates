@@ -186,6 +186,7 @@ func (sqls *SQLStorage) IsDBEmpty() (bool, error) {
 		utils.TBLRouteProfiles, utils.TBLRateProfiles, utils.TBLRates,
 		utils.TBLRankingProfiles, utils.TBLRankings, utils.TBLTrendProfiles,
 		utils.TBLTrends, utils.TBLSessions, utils.TBLLoadIDs, utils.TBLIndexes,
+		utils.TBLSySlSubscriptions,
 	}
 	for _, tbl := range sqlTables {
 		if !sqls.db.Migrator().HasTable(tbl) {
@@ -807,6 +808,40 @@ func (sqls *SQLStorage) RemoveThresholdDrv(ctx context.Context, tenant, id strin
 	}
 	tx.Commit()
 	return
+}
+
+func (sqls *SQLStorage) GetSySlSubscriptionsDrv(ctx context.Context) ([]*utils.CGREvent, error) {
+	var rows []SySlSubscriptionJSONMdl
+	if err := sqls.db.WithContext(ctx).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	subs := make([]*utils.CGREvent, 0, len(rows))
+	for _, row := range rows {
+		if row.SySlSubscription == nil {
+			return nil, fmt.Errorf("saved Sy subscription %q is null", row.TenantID)
+		}
+		if row.TenantID != utils.ConcatenatedKey(row.SySlSubscription.Tenant, row.SySlSubscription.ID) {
+			return nil, fmt.Errorf("saved Sy subscription %q has tenant %q and ID %q",
+				row.TenantID, row.SySlSubscription.Tenant, row.SySlSubscription.ID)
+		}
+		subs = append(subs, row.SySlSubscription)
+	}
+	return subs, nil
+}
+
+func (sqls *SQLStorage) SetSySlSubscriptionDrv(ctx context.Context, sub *utils.CGREvent) error {
+	return sqls.db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "tenant_id"}},
+		DoUpdates: clause.AssignmentColumns([]string{"sy_sl_subscription"}),
+	}).Create(&SySlSubscriptionJSONMdl{
+		TenantID:         utils.ConcatenatedKey(sub.Tenant, sub.ID),
+		SySlSubscription: sub,
+	}).Error
+}
+
+func (sqls *SQLStorage) RemoveSySlSubscriptionDrv(ctx context.Context, tenant, id string) error {
+	return sqls.db.WithContext(ctx).Where("tenant_id = ?", utils.ConcatenatedKey(tenant, id)).
+		Delete(&SySlSubscriptionJSONMdl{}).Error
 }
 
 func (sqls *SQLStorage) GetFilterDrv(ctx context.Context, tenant, id string) (f *Filter, err error) {

@@ -52,6 +52,7 @@ const (
 	ColSqp  = "statQueueProfiles"
 	ColTps  = "thresholdProfiles"
 	ColThs  = "thresholds"
+	ColSsl  = "sy_sl_subscriptions"
 	ColTrs  = "trendProfiles"
 	ColTrd  = "trends"
 	ColRgp  = "rankingProfiles"
@@ -314,7 +315,7 @@ func (ms *MongoStorage) ensureIndexesForCol(col string) error { // exported for 
 	switch col {
 	case ColAct, ColApl, ColAAp, ColAtr, ColRpl, ColDst, ColRds, ColLht, ColIndx:
 		err = ms.ensureIndex(col, true, "key")
-	case ColRsP, ColRes, ColIPp, ColIPs, ColSqs, ColRgp, ColTrs, ColTrd, ColSqp, ColTps, ColThs, ColRts, ColAttr, ColFlt, ColCpp, ColRpp, ColApp, ColAnp:
+	case ColRsP, ColRes, ColIPp, ColIPs, ColSqs, ColRgp, ColTrs, ColTrd, ColSqp, ColTps, ColThs, ColSsl, ColRts, ColAttr, ColFlt, ColCpp, ColRpp, ColApp, ColAnp:
 		err = ms.ensureIndex(col, true, "tenant", "id")
 	case ColRpf, ColShg, ColAcc:
 		err = ms.ensureIndex(col, true, "id")
@@ -340,7 +341,7 @@ func (ms *MongoStorage) EnsureIndexes(cols ...string) error {
 			ColAct, ColApl, ColAAp, ColAtr, ColRpl, ColDst, ColRds, ColLht, ColIndx,
 			ColRsP, ColRes, ColIPp, ColIPs, ColSqs, ColSqp, ColTps, ColThs, ColRts,
 			ColAttr, ColFlt, ColCpp, ColRpp, ColApp, ColRpf, ColShg, ColAcc, ColAnp,
-			ColTrd, ColTrs, utils.URsTBL,
+			ColTrd, ColTrs, ColSsl, utils.URsTBL,
 		}
 	}
 	for _, col := range cols {
@@ -1050,6 +1051,49 @@ func (ms *MongoStorage) RemoveThresholdDrv(ctx context.Context, tenant, id strin
 		if dr.DeletedCount == 0 {
 			return utils.ErrNotFound
 		}
+		return err
+	})
+}
+
+func (ms *MongoStorage) GetSySlSubscriptionsDrv(ctx context.Context) ([]*utils.CGREvent, error) {
+	var subs []*utils.CGREvent
+	err := ms.query(ctx, func(sctx mongo.SessionContext) error {
+		cursor, err := ms.getCol(ColSsl).Find(sctx, bson.D{})
+		if err != nil {
+			return err
+		}
+		defer func() { _ = cursor.Close(sctx) }()
+		for cursor.Next(sctx) {
+			sub := new(utils.CGREvent)
+			if err := cursor.Decode(sub); err != nil {
+				return fmt.Errorf("decode Sy subscription %v: %w", cursor.Current.Lookup("_id"), err)
+			}
+			// The tenant and ID must match _id so later saves and deletes find this document.
+			if id, _ := cursor.Current.Lookup("_id").StringValueOK(); id == "" ||
+				id != utils.ConcatenatedKey(sub.Tenant, sub.ID) {
+				return fmt.Errorf("Sy subscription %q has tenant %q and ID %q", id, sub.Tenant, sub.ID)
+			}
+			subs = append(subs, sub)
+		}
+		return cursor.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return subs, nil
+}
+
+func (ms *MongoStorage) SetSySlSubscriptionDrv(ctx context.Context, sub *utils.CGREvent) error {
+	return ms.query(ctx, func(sctx mongo.SessionContext) error {
+		_, err := ms.getCol(ColSsl).UpdateOne(sctx, bson.M{"_id": utils.ConcatenatedKey(sub.Tenant, sub.ID)},
+			bson.M{"$set": sub}, options.Update().SetUpsert(true))
+		return err
+	})
+}
+
+func (ms *MongoStorage) RemoveSySlSubscriptionDrv(ctx context.Context, tenant, id string) error {
+	return ms.query(ctx, func(sctx mongo.SessionContext) error {
+		_, err := ms.getCol(ColSsl).DeleteOne(sctx, bson.M{"_id": utils.ConcatenatedKey(tenant, id)})
 		return err
 	})
 }

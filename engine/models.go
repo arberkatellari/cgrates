@@ -230,6 +230,15 @@ func (ThresholdJSONMdl) TableName() string {
 	return utils.TBLThresholds
 }
 
+type SySlSubscriptionJSONMdl struct {
+	TenantID         string          `gorm:"column:tenant_id;primary_key"`
+	SySlSubscription *utils.CGREvent `gorm:"serializer:json"`
+}
+
+func (SySlSubscriptionJSONMdl) TableName() string {
+	return utils.TBLSySlSubscriptions
+}
+
 type FilterJSONMdl struct {
 	PK     uint        `gorm:"primary_key"`
 	Tenant string      `index:"0" re:".*"`

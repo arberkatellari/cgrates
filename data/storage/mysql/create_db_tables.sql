@@ -134,6 +134,13 @@ CREATE TABLE thresholds (
 );
 CREATE UNIQUE INDEX thresholds_idx ON thresholds (`id`);
 
+DROP TABLE IF EXISTS sy_sl_subscriptions;
+CREATE TABLE sy_sl_subscriptions (
+  `tenant_id` VARCHAR(255) NOT NULL,
+  `sy_sl_subscription` JSON NOT NULL,
+  PRIMARY KEY (`tenant_id`)
+);
+
 DROP TABLE IF EXISTS filters;
 CREATE TABLE filters (
  `pk` int(11) NOT NULL AUTO_INCREMENT,
