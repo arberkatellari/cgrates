@@ -134,6 +134,16 @@ CREATE TABLE thresholds (
 );
 CREATE UNIQUE INDEX thresholds_idx ON thresholds (`id`);
 
+DROP TABLE IF EXISTS agent_sessions;
+CREATE TABLE agent_sessions (
+ `pk` int(11) NOT NULL AUTO_INCREMENT,
+ `tenant` VARCHAR(40) NOT NULL,
+ `id` VARCHAR(255) NOT NULL,
+ `sy_session` JSON NOT NULL,
+  PRIMARY KEY (`pk`),
+  UNIQUE KEY unique_tenant_id (`tenant`, `id`)
+);
+
 DROP TABLE IF EXISTS filters;
 CREATE TABLE filters (
  `pk` int(11) NOT NULL AUTO_INCREMENT,

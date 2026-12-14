@@ -623,8 +623,13 @@ func TestThresholdsAPIs(t *testing.T) {
 	mCC := &mockClientConn{
 		calls: map[string]func(context.Context, any, any) error{
 			utils.ActionSv1ExecuteActions: func(ctx context.Context, args, reply any) error {
-				if !reflect.DeepEqual(args, expEv) {
-					return fmt.Errorf("expected: <%+v>, \nreceived: <%+v>", utils.ToJSON(expEv), utils.ToJSON(args))
+				ev := args.(*utils.CGREvent).Clone() // event without the ID of the triggered threshold
+				if thID := ev.APIOpts[utils.OptsThresholdID]; thID != "thd1" && thID != "thd2" {
+					return fmt.Errorf("unexpected %s: <%v>", utils.OptsThresholdID, thID)
+				}
+				delete(ev.APIOpts, utils.OptsThresholdID)
+				if !reflect.DeepEqual(ev, expEv) {
+					return fmt.Errorf("expected: <%+v>, \nreceived: <%+v>", utils.ToJSON(expEv), utils.ToJSON(ev))
 				}
 				return nil
 			},

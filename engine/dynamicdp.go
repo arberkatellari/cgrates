@@ -90,7 +90,12 @@ func (dDP *DynamicDP) fieldAsInterface(fldPath []string) (val any, err error) {
 		if err = dDP.fs.connMgr.Call(dDP.ctx, acctConns, utils.AccountSv1GetAccount,
 			&utils.TenantIDWithAPIOpts{
 				TenantID: &utils.TenantID{Tenant: dDP.tenant, ID: fldPath[1]},
-				APIOpts:  map[string]any{utils.MetaEventSource: utils.MetaFilters},
+				APIOpts: map[string]any{
+					utils.MetaEventSource: utils.MetaFilters,
+					// reading the account is not an account change: reporting it to ThresholdS would loop back
+					// into ThresholdS while it is matching thresholds with ~*accounts filters
+					utils.MetaThresholds: false,
+				},
 			}, &account); err != nil {
 			return
 		}

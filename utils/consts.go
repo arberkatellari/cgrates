@@ -230,6 +230,7 @@ const (
 	IPAllocationsPrefix       = "ips_"
 	IPProfilesPrefix          = "ipa_"
 	ThresholdPrefix           = "thd_"
+	AgentSessionPrefix        = "ags_"
 	FilterPrefix              = "ftr_"
 	CDRsPrefix                = "cdr_"
 	CDRsIndexes               = "cdi_"
@@ -350,6 +351,7 @@ const (
 	MetaUR                   = "*ur"
 	MetaEFs                  = "*efs"
 	MetaERs                  = "*ers"
+	MetaAgents               = "*agents"
 	MetaRates                = "*rates"
 	MetaRateSOverwrite       = "*rateSOverwrite"
 	MetaOverwrite            = "*overwrite"
@@ -646,7 +648,9 @@ const (
 	IdxCombination         = "]["
 
 	MetaMemory           = "*memory"
-	RemoteHost           = "RemoteHost"
+	MetaRemoteHost       = "*remoteHost"
+	MetaRemoteAddress    = "*remoteAddress"
+	MetaRemoteRealm      = "*remoteRealm"
 	Local                = "local"
 	TCP                  = "tcp"
 	UDP                  = "udp"
@@ -954,6 +958,7 @@ const (
 	MetaIPProfiles        = "*ipProfiles"
 	MetaStatQueueProfiles = "*statQueueProfiles"
 	MetaStatQueues        = "*statQueues"
+	MetaAgentSessions     = "*agentSessions"
 	MetaRankingProfiles   = "*rankingProfiles"
 	MetaTrendProfiles     = "*trendProfiles"
 	MetaThresholdProfiles = "*thresholdProfiles"
@@ -997,6 +1002,11 @@ const (
 	MetaRAR = "*rar"
 	MetaDMR = "*dmr"
 	MetaCoA = "*coa"
+	MetaSLR = "*slr"
+	MetaSLA = "*sla"
+	MetaSTR = "*str"
+	MetaSTA = "*sta"
+	MetaSNR = "*snr"
 )
 
 // Services
@@ -1058,6 +1068,7 @@ const (
 	MetaDynamicRate           = "*dynamicRate"
 	MetaDynamicIP             = "*dynamicIP"
 	MetaDynamicAction         = "*dynamicAction"
+	MetaPublishEvent          = "*publishEvent"
 
 	// Diktats Opts Fields
 	MetaBalancePath  = "*balancePath"
@@ -1602,6 +1613,7 @@ const (
 	AgentV1AlterSession      = "AgentV1.AlterSession"
 	AgentV1DisconnectPeer    = "AgentV1.DisconnectPeer"
 	AgentV1WarnDisconnect    = "AgentV1.WarnDisconnect"
+	AgentV1PublishEvent      = "AgentV1.PublishEvent"
 )
 
 // RegistrarS APIs
@@ -1730,6 +1742,7 @@ const (
 	TBLStatQueues        = "stat_queues"
 	TBLThresholdProfiles = "threshold_profiles"
 	TBLThresholds        = "thresholds"
+	TBLAgentSessions     = "agent_sessions"
 	TBLFilters           = "filters"
 	TBLRouteProfiles     = "route_profiles"
 	TBLRateProfiles      = "rate_profiles"
@@ -1826,6 +1839,34 @@ const (
 	JanusAgent      = "JanusAgent"
 	PrometheusAgent = "PrometheusAgent"
 	DiamSessionID   = "Session-Id"
+)
+
+// DiameterAgent Sy
+const (
+	MetaSy = "*sy" // request option, set by the request fields, handling the message as part of a Sy session
+	SNR    = "SNR" // *vars.*cmd of the Spending-Status-Notification-Request built by DiameterAgent
+	SNA    = "SNA" // Spending-Status-Notification-Answer handler
+
+	SyAppID                         uint32 = 16777302 // Sy Application-Id
+	SyCmdSpendingLimit              uint32 = 8388635  // Spending-Limit command code
+	SyCmdSpendingStatusNotification uint32 = 8388636  // Spending-Status-Notification command code
+
+	SLRequestType             = "SL-Request-Type"
+	SyInitialRequest          = "0" // SL-Request-Type of the initial SLR
+	SyIntermediateRequest     = "1" // SL-Request-Type of the intermediate SLR
+	PolicyCounterIdentifier   = "Policy-Counter-Identifier"
+	PolicyCounterStatus       = "Policy-Counter-Status"
+	PolicyCounterStatusReport = "Policy-Counter-Status-Report"
+	ResultCode                = "Result-Code"
+
+	MetaPolicyCounters    = "*policyCounters"    // Sy session option holding the subscribed policy counters with their last reported statuses
+	MetaPolicyStatuses    = "*policyStatuses"    // Sy session option holding the statuses of the subscribed policy counters which have a threshold
+	MetaSyPolicies        = "*syPolicies"        // request option holding the filters of the policy counter statuses: *opts.*syPolicies.<Policy-Counter-Identifier>.<Policy-Counter-Status>
+	MetaSyDefaultPolicies = "*syDefaultPolicies" // request option holding the policies used when *syPolicies is not set, in the same format
+
+	UnknownPolicyCounters     = "UNKNOWN_POLICY_COUNTERS"      // *cgrep.Error of DIAMETER_ERROR_UNKNOWN_POLICY_COUNTERS
+	NoAvailablePolicyCounters = "NO_AVAILABLE_POLICY_COUNTERS" // *cgrep.Error of DIAMETER_ERROR_NO_AVAILABLE_POLICY_COUNTERS
+	InvalidSLRequestType      = "INVALID_SL_REQUEST_TYPE"      // *cgrep.Error of DIAMETER_INVALID_AVP_VALUE for the SL-Request-Type
 )
 
 // Google_API
@@ -2463,6 +2504,8 @@ const (
 	Snooze                  = "Snooze"
 	ThresholdConfig         = "Config"
 	OptsThresholdProfileIDs = "*thresholdProfileIDs"
+	OptsThresholdMessage    = "*thresholdMessage"
+	OptsThresholdID         = "*thresholdID"
 
 	// STIR
 	OptsStirATest              = "*stirATest"

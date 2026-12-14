@@ -31,6 +31,9 @@ type DataDBMock struct {
 	RemThresholdProfileDrvF    func(ctx context.Context, tenant, id string) (err error)
 	GetThresholdDrvF           func(ctx context.Context, tenant, id string) (*utils.Threshold, error)
 	RemoveThresholdDrvF        func(ctx context.Context, tnt, id string) error
+	SetAgentSessionDrvF        func(ctx context.Context, s *utils.CGREvent) error
+	RemoveAgentSessionDrvF     func(ctx context.Context, tenant, id string) error
+	GetAgentSessionsDrvF       func(ctx context.Context) ([]*utils.CGREvent, error)
 	GetResourceProfileDrvF     func(ctx context.Context, tnt, id string) (*utils.ResourceProfile, error)
 	SetResourceProfileDrvF     func(ctx context.Context, rp *utils.ResourceProfile) error
 	RemoveResourceProfileDrvF  func(ctx context.Context, tnt, id string) error
@@ -359,6 +362,27 @@ func (dbM *DataDBMock) RemoveThresholdDrv(ctx context.Context, tnt, id string) e
 		return dbM.RemoveThresholdDrvF(ctx, tnt, id)
 	}
 	return utils.ErrNotImplemented
+}
+
+func (dbM *DataDBMock) SetAgentSessionDrv(ctx context.Context, s *utils.CGREvent) error {
+	if dbM.SetAgentSessionDrvF != nil {
+		return dbM.SetAgentSessionDrvF(ctx, s)
+	}
+	return utils.ErrNotImplemented
+}
+
+func (dbM *DataDBMock) RemoveAgentSessionDrv(ctx context.Context, tnt, id string) error {
+	if dbM.RemoveAgentSessionDrvF != nil {
+		return dbM.RemoveAgentSessionDrvF(ctx, tnt, id)
+	}
+	return utils.ErrNotImplemented
+}
+
+func (dbM *DataDBMock) GetAgentSessionsDrv(ctx context.Context) ([]*utils.CGREvent, error) {
+	if dbM.GetAgentSessionsDrvF != nil {
+		return dbM.GetAgentSessionsDrvF(ctx)
+	}
+	return nil, utils.ErrNotImplemented
 }
 
 func (dbM *DataDBMock) GetFilterDrv(ctx context.Context, str1 string, str2 string) (*Filter, error) {

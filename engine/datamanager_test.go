@@ -4,12 +4,15 @@
 package engine
 
 import (
+	"bytes"
 	"context"
+	"encoding/gob"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -9801,5 +9804,75 @@ func TestDataDBRemoveIPProfileDrv(t *testing.T) {
 	err3 := dbMock2.RemoveIPProfileDrv(ctx, tenant, id)
 	if err3 != expectedErr {
 		t.Errorf("expected error %v, got %v", expectedErr, err3)
+	}
+}
+
+func TestDMAgentSessionsInternal(t *testing.T) {
+	cfg := config.NewDefaultCGRConfig()
+	idb, err := NewInternalDB(nil, cfg.DbCfg().Items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dm := NewDataManager(NewDBConnManager(map[string]DataDB{utils.MetaDefault: idb}, cfg.DbCfg()),
+		cfg, nil, NewLocker(cfg))
+	ctx := context.Background()
+	if ss, err := dm.GetAgentSessions(ctx); err != nil || len(ss) != 0 {
+		t.Errorf("expected no sessions, received %s, err: %v", utils.ToJSON(ss), err)
+	}
+	s1 := &utils.CGREvent{Tenant: "cgrates.org", ID: "s1",
+		Event:   map[string]any{utils.AccountField: "1001"},
+		APIOpts: map[string]any{"*policyCounters": "item1:valid"}}
+	s2 := &utils.CGREvent{Tenant: "cgrates.net", ID: "s2",
+		Event:   map[string]any{utils.AccountField: "1002"},
+		APIOpts: map[string]any{}}
+	for _, s := range []*utils.CGREvent{s1, s2} {
+		if err := dm.SetAgentSession(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// stored copies are independent of the caller's objects
+	s1.APIOpts["*policyCounters"] = "item1:changed"
+	ss, err := dm.GetAgentSessions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.SortFunc(ss, func(a, b *utils.CGREvent) int { return strings.Compare(a.ID, b.ID) })
+	exp := []*utils.CGREvent{
+		{Tenant: "cgrates.org", ID: "s1",
+			Event:   map[string]any{utils.AccountField: "1001"},
+			APIOpts: map[string]any{"*policyCounters": "item1:valid"}},
+		s2,
+	}
+	if !reflect.DeepEqual(exp, ss) {
+		t.Errorf("expected %s, received %s", utils.ToJSON(exp), utils.ToJSON(ss))
+	}
+	if err := dm.RemoveAgentSession(ctx, "cgrates.org", "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if ss, err := dm.GetAgentSessions(ctx); err != nil || len(ss) != 1 || ss[0].ID != "s2" {
+		t.Errorf("expected only s2, received %s, err: %v", utils.ToJSON(ss), err)
+	}
+	var nilDM *DataManager
+	if _, err := nilDM.GetAgentSessions(ctx); err != utils.ErrNoDatabaseConn {
+		t.Errorf("expected %v, received %v", utils.ErrNoDatabaseConn, err)
+	}
+}
+
+// InternalDB dumps its items with gob, the agent session must survive a dump/restore cycle.
+func TestAgentSessionGobDump(t *testing.T) {
+	s := &utils.CGREvent{Tenant: "cgrates.org", ID: "s1",
+		Event:   map[string]any{utils.AccountField: "1001"},
+		APIOpts: map[string]any{"*policyCounters": "item1:valid"}}
+	var buf bytes.Buffer
+	var in any = s
+	if err := gob.NewEncoder(&buf).Encode(&in); err != nil {
+		t.Fatal(err)
+	}
+	var out any
+	if err := gob.NewDecoder(&buf).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if rcv, ok := out.(*utils.CGREvent); !ok || !reflect.DeepEqual(s, rcv) {
+		t.Errorf("expected %s, received %s", utils.ToJSON(s), utils.ToJSON(out))
 	}
 }

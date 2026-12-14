@@ -174,6 +174,7 @@ var thresholdHeader = []string{
 	utils.ActionProfileIDs,
 	utils.Async,
 	utils.EeIDs,
+	utils.Message,
 }
 
 var trendHeader = []string{

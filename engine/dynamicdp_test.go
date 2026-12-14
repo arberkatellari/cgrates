@@ -508,6 +508,11 @@ func TestDynamicDPfieldAsInterfaceErrMetaAccounts(t *testing.T) {
 	cc := &ccMock{
 		calls: map[string]func(ctx context.Context, args any, reply any) error{
 			utils.AccountSv1GetAccount: func(ctx context.Context, args, reply any) error {
+				// reading the account must not be reported to ThresholdS
+				if exp := map[string]any{utils.MetaEventSource: utils.MetaFilters, utils.MetaThresholds: false}; !reflect.DeepEqual(exp,
+					args.(*utils.TenantIDWithAPIOpts).APIOpts) {
+					t.Errorf("expected APIOpts %s, received %s", utils.ToJSON(exp), utils.ToJSON(args.(*utils.TenantIDWithAPIOpts).APIOpts))
+				}
 				rplCast, canCast := reply.(*utils.Account)
 				if !canCast {
 					t.Errorf("Wrong argument type : %T", reply)

@@ -421,6 +421,29 @@ func (iDB *InternalDB) RemoveThresholdDrv(_ context.Context, tenant, id string) 
 	return
 }
 
+func (iDB *InternalDB) SetAgentSessionDrv(_ context.Context, s *utils.CGREvent) (err error) {
+	iDB.db.Set(utils.MetaAgentSessions, utils.ConcatenatedKey(s.Tenant, s.ID), s.Clone(), nil,
+		true, utils.NonTransactional)
+	return
+}
+
+func (iDB *InternalDB) RemoveAgentSessionDrv(_ context.Context, tenant, id string) (err error) {
+	iDB.db.Remove(utils.MetaAgentSessions, utils.ConcatenatedKey(tenant, id),
+		true, utils.NonTransactional)
+	return
+}
+
+func (iDB *InternalDB) GetAgentSessionsDrv(_ context.Context) (ss []*utils.CGREvent, err error) {
+	for _, tntID := range iDB.db.GetItemIDs(utils.MetaAgentSessions, utils.EmptyString) {
+		x, ok := iDB.db.Get(utils.MetaAgentSessions, tntID) // stored session, nil if removed in the meantime
+		if !ok || x == nil {
+			continue
+		}
+		ss = append(ss, x.(*utils.CGREvent).Clone())
+	}
+	return
+}
+
 func (iDB *InternalDB) GetFilterDrv(_ context.Context, tenant, id string) (fltr *Filter, err error) {
 	x, ok := iDB.db.Get(utils.CacheFilters, utils.ConcatenatedKey(tenant, id))
 	if !ok || x == nil {

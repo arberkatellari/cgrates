@@ -720,6 +720,43 @@ func (dm *DataManager) RemoveThreshold(ctx context.Context, tenant, id string) (
 	return
 }
 
+// SetAgentSession stores the session of an agent into DataDB. Agent sessions are kept in memory
+// by the agent and are not cached, DataDB is used to recover them after a restart.
+func (dm *DataManager) SetAgentSession(ctx context.Context, s *utils.CGREvent) (err error) {
+	if dm == nil {
+		return utils.ErrNoDatabaseConn
+	}
+	db, _, err := dm.dbConns.GetConn(utils.MetaAgentSessions) // DataDB holding the agent sessions
+	if err != nil {
+		return err
+	}
+	return db.SetAgentSessionDrv(ctx, s)
+}
+
+// RemoveAgentSession removes the session of an agent from DataDB
+func (dm *DataManager) RemoveAgentSession(ctx context.Context, tenant, id string) (err error) {
+	if dm == nil {
+		return utils.ErrNoDatabaseConn
+	}
+	db, _, err := dm.dbConns.GetConn(utils.MetaAgentSessions) // DataDB holding the agent sessions
+	if err != nil {
+		return err
+	}
+	return db.RemoveAgentSessionDrv(ctx, tenant, id)
+}
+
+// GetAgentSessions returns all the sessions of the agents out of DataDB, used to recover them on start
+func (dm *DataManager) GetAgentSessions(ctx context.Context) (ss []*utils.CGREvent, err error) {
+	if dm == nil {
+		return nil, utils.ErrNoDatabaseConn
+	}
+	db, _, err := dm.dbConns.GetConn(utils.MetaAgentSessions) // DataDB holding the agent sessions
+	if err != nil {
+		return nil, err
+	}
+	return db.GetAgentSessionsDrv(ctx)
+}
+
 func (dm *DataManager) GetThresholdProfile(ctx context.Context, tenant, id string, cacheRead, cacheWrite bool,
 	transactionID string) (th *utils.ThresholdProfile, err error) {
 	tntID := utils.ConcatenatedKey(tenant, id)

@@ -29,6 +29,15 @@ func processRequest(ctx context.Context, reqProcessor *config.RequestProcessor,
 	if err = agReq.SetFields(reqProcessor.RequestFields); err != nil {
 		return
 	}
+	return processRequestFields(ctx, reqProcessor, agReq, agentName, connMgr,
+		sessionsConns, statsConns, thConns, startTime)
+}
+
+// processRequestFields continues processing the request after its filters passed and its
+// request fields were set, startTime being the moment the processing started
+func processRequestFields(ctx context.Context, reqProcessor *config.RequestProcessor,
+	agReq *AgentRequest, agentName string, connMgr *engine.ConnManager,
+	sessionsConns, statsConns, thConns []string, startTime time.Time) (_ bool, err error) {
 	cgrEv := utils.NMAsCGREvent(agReq.CGRRequest, agReq.Tenant, utils.NestingSep, agReq.Opts)
 	var reqType string
 	for _, typ := range []string{utils.MetaDryRun, utils.MetaSessionS, utils.MetaNone} {

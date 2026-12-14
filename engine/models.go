@@ -230,6 +230,17 @@ func (ThresholdJSONMdl) TableName() string {
 	return utils.TBLThresholds
 }
 
+type AgentSessionJSONMdl struct {
+	PK           uint        `gorm:"primary_key"`
+	Tenant       string      `index:"0" re:".*"`
+	ID           string      `index:"1" re:".*"`
+	AgentSession utils.JSONB `gorm:"type:jsonb" index:"2" re:".*"`
+}
+
+func (AgentSessionJSONMdl) TableName() string {
+	return utils.TBLAgentSessions
+}
+
 type FilterJSONMdl struct {
 	PK     uint        `gorm:"primary_key"`
 	Tenant string      `index:"0" re:".*"`

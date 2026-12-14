@@ -677,6 +677,49 @@ func (rs *RedisStorage) RemoveThresholdDrv(ctx context.Context, tenant, id strin
 	return rs.Cmd(nil, redisDEL, utils.ThresholdPrefix+utils.ConcatenatedKey(tenant, id))
 }
 
+// getAgentSession returns the agent session stored at the given key
+func (rs *RedisStorage) getAgentSession(key string) (s *utils.CGREvent, err error) {
+	var values []byte // marshaled agent session
+	if err = rs.Cmd(&values, redisGET, key); err != nil {
+		return
+	} else if len(values) == 0 {
+		err = utils.ErrNotFound
+		return
+	}
+	err = rs.ms.Unmarshal(values, &s)
+	return
+}
+
+func (rs *RedisStorage) SetAgentSessionDrv(ctx context.Context, s *utils.CGREvent) (err error) {
+	var result []byte // marshaled agent session
+	if result, err = rs.ms.Marshal(s); err != nil {
+		return
+	}
+	return rs.Cmd(nil, redisSET, utils.AgentSessionPrefix+utils.ConcatenatedKey(s.Tenant, s.ID), string(result))
+}
+
+func (rs *RedisStorage) RemoveAgentSessionDrv(ctx context.Context, tenant, id string) (err error) {
+	return rs.Cmd(nil, redisDEL, utils.AgentSessionPrefix+utils.ConcatenatedKey(tenant, id))
+}
+
+func (rs *RedisStorage) GetAgentSessionsDrv(ctx context.Context) (ss []*utils.CGREvent, err error) {
+	var keys []string // keys of all the stored agent sessions
+	if keys, err = rs.GetKeysForPrefix(ctx, utils.AgentSessionPrefix, utils.EmptyString); err != nil {
+		return
+	}
+	for _, key := range keys {
+		s, err := rs.getAgentSession(key) // session stored at key
+		if err != nil {
+			if errors.Is(err, utils.ErrNotFound) { // removed in the meantime
+				continue
+			}
+			return nil, err
+		}
+		ss = append(ss, s)
+	}
+	return
+}
+
 func (rs *RedisStorage) GetFilterDrv(ctx context.Context, tenant, id string) (r *Filter, err error) {
 	var values []byte
 	if err = rs.Cmd(&values, redisGET, utils.FilterPrefix+utils.ConcatenatedKey(tenant, id)); err != nil {

@@ -415,3 +415,30 @@ func TestCGREventOptAsString(t *testing.T) {
 		t.Errorf("Expecting: %+v, received: %+v", ErrNotFound, err)
 	}
 }
+
+func TestCGREventAsMapStringInterface(t *testing.T) {
+	ev := &CGREvent{
+		Tenant:  "cgrates.org",
+		ID:      "session1",
+		Event:   map[string]any{AccountField: "1001"},
+		APIOpts: map[string]any{"*policyCounters": "data_quota:valid"},
+	}
+	mp := ev.AsMapStringInterface()
+	if exp := map[string]any{
+		Tenant:  "cgrates.org",
+		ID:      "session1",
+		Event:   map[string]any{AccountField: "1001"},
+		APIOpts: map[string]any{"*policyCounters": "data_quota:valid"},
+	}; !reflect.DeepEqual(exp, mp) {
+		t.Errorf("expected %s, received %s", ToJSON(exp), ToJSON(mp))
+	}
+	if rcv := MapStringInterfaceToCGREvent(mp); !reflect.DeepEqual(ev, rcv) {
+		t.Errorf("expected %s, received %s", ToJSON(ev), ToJSON(rcv))
+	}
+	if rcv, exp := MapStringInterfaceToCGREvent(map[string]any{}), (&CGREvent{
+		Event:   map[string]any{},
+		APIOpts: map[string]any{},
+	}); !reflect.DeepEqual(exp, rcv) {
+		t.Errorf("expected %s, received %s", ToJSON(exp), ToJSON(rcv))
+	}
+}

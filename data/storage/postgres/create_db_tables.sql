@@ -132,6 +132,15 @@ CREATE TABLE thresholds (
 CREATE UNIQUE INDEX thresholds_idx ON thresholds ("id");
 
 
+DROP TABLE IF EXISTS agent_sessions;
+CREATE TABLE agent_sessions (
+  pk SERIAL PRIMARY KEY,
+  tenant VARCHAR(40) NOT NULL,
+  id VARCHAR(255) NOT NULL,
+  sy_session JSONB NOT NULL,
+  UNIQUE (tenant, id)
+);
+
 DROP TABLE IF EXISTS filters;
 CREATE TABLE filters (
   pk SERIAL PRIMARY KEY,

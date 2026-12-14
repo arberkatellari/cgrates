@@ -237,6 +237,7 @@ type TPThresholdProfile struct {
 	AttributeIDs     []string
 	ActionProfileIDs []string
 	EeIDs            []string
+	Message          string // message passed to the actions when the threshold is triggered
 
 	Async bool
 }

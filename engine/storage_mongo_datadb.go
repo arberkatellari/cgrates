@@ -52,6 +52,7 @@ const (
 	ColSqp  = "statQueueProfiles"
 	ColTps  = "thresholdProfiles"
 	ColThs  = "thresholds"
+	ColAgs  = "agent_sessions"
 	ColTrs  = "trendProfiles"
 	ColTrd  = "trends"
 	ColRgp  = "rankingProfiles"
@@ -314,7 +315,7 @@ func (ms *MongoStorage) ensureIndexesForCol(col string) error { // exported for 
 	switch col {
 	case ColAct, ColApl, ColAAp, ColAtr, ColRpl, ColDst, ColRds, ColLht, ColIndx:
 		err = ms.ensureIndex(col, true, "key")
-	case ColRsP, ColRes, ColIPp, ColIPs, ColSqs, ColRgp, ColTrs, ColTrd, ColSqp, ColTps, ColThs, ColRts, ColAttr, ColFlt, ColCpp, ColRpp, ColApp, ColAnp:
+	case ColRsP, ColRes, ColIPp, ColIPs, ColSqs, ColRgp, ColTrs, ColTrd, ColSqp, ColTps, ColThs, ColAgs, ColRts, ColAttr, ColFlt, ColCpp, ColRpp, ColApp, ColAnp:
 		err = ms.ensureIndex(col, true, "tenant", "id")
 	case ColRpf, ColShg, ColAcc:
 		err = ms.ensureIndex(col, true, "id")
@@ -340,7 +341,7 @@ func (ms *MongoStorage) EnsureIndexes(cols ...string) error {
 			ColAct, ColApl, ColAAp, ColAtr, ColRpl, ColDst, ColRds, ColLht, ColIndx,
 			ColRsP, ColRes, ColIPp, ColIPs, ColSqs, ColSqp, ColTps, ColThs, ColRts,
 			ColAttr, ColFlt, ColCpp, ColRpp, ColApp, ColRpf, ColShg, ColAcc, ColAnp,
-			ColTrd, ColTrs, utils.URsTBL,
+			ColTrd, ColTrs, ColAgs, utils.URsTBL,
 		}
 	}
 	for _, col := range cols {
@@ -1052,6 +1053,40 @@ func (ms *MongoStorage) RemoveThresholdDrv(ctx context.Context, tenant, id strin
 		}
 		return err
 	})
+}
+
+func (ms *MongoStorage) SetAgentSessionDrv(ctx context.Context, s *utils.CGREvent) error {
+	return ms.query(ctx, func(sctx mongo.SessionContext) error {
+		_, err := ms.getCol(ColAgs).UpdateOne(sctx, bson.M{"tenant": s.Tenant, "id": s.ID},
+			bson.M{"$set": s},
+			options.Update().SetUpsert(true),
+		)
+		return err
+	})
+}
+
+func (ms *MongoStorage) RemoveAgentSessionDrv(ctx context.Context, tenant, id string) error {
+	return ms.query(ctx, func(sctx mongo.SessionContext) error {
+		dr, err := ms.getCol(ColAgs).DeleteOne(sctx, bson.M{"tenant": tenant, "id": id})
+		if err != nil {
+			return err
+		}
+		if dr.DeletedCount == 0 {
+			return utils.ErrNotFound
+		}
+		return nil
+	})
+}
+
+func (ms *MongoStorage) GetAgentSessionsDrv(ctx context.Context) (ss []*utils.CGREvent, err error) {
+	err = ms.query(ctx, func(sctx mongo.SessionContext) error {
+		cur, err := ms.getCol(ColAgs).Find(sctx, bson.M{}) // cursor over all the agent sessions
+		if err != nil {
+			return err
+		}
+		return cur.All(sctx, &ss)
+	})
+	return
 }
 
 func (ms *MongoStorage) GetFilterDrv(ctx context.Context, tenant, id string) (*Filter, error) {

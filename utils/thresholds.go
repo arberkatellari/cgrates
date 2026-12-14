@@ -21,6 +21,7 @@ type ThresholdProfile struct {
 	ActionProfileIDs []string
 	Async            bool
 	EeIDs            []string
+	Message          string // message passed to the actions when the threshold is triggered
 }
 
 // Clone clones *ThresholdProfile
@@ -36,6 +37,7 @@ func (tp *ThresholdProfile) Clone() *ThresholdProfile {
 		MinSleep: tp.MinSleep,
 		Blocker:  tp.Blocker,
 		Async:    tp.Async,
+		Message:  tp.Message,
 	}
 	if tp.FilterIDs != nil {
 		clone.FilterIDs = make([]string, len(tp.FilterIDs))
@@ -110,6 +112,8 @@ func (tp *ThresholdProfile) Set(path []string, val any, _ bool) error {
 		var valA []string
 		valA, err = IfaceAsStringSlice(val)
 		tp.EeIDs = append(tp.EeIDs, valA...)
+	case Message:
+		tp.Message = IfaceAsString(val)
 	}
 	return err
 }
@@ -141,6 +145,9 @@ func (tp *ThresholdProfile) Merge(v2 any) {
 	}
 	if vi.MinSleep != 0 {
 		tp.MinSleep = vi.MinSleep
+	}
+	if len(vi.Message) != 0 {
+		tp.Message = vi.Message
 	}
 }
 
@@ -200,6 +207,8 @@ func (tp *ThresholdProfile) FieldAsInterface(fldPath []string) (any, error) {
 		return tp.Async, nil
 	case EeIDs:
 		return tp.EeIDs, nil
+	case Message:
+		return tp.Message, nil
 	}
 }
 
@@ -221,6 +230,7 @@ func (tp *ThresholdProfile) AsMapStringInterface() map[string]any {
 		ActionProfileIDs: tp.ActionProfileIDs,
 		Async:            tp.Async,
 		EeIDs:            tp.EeIDs,
+		Message:          tp.Message,
 	}
 }
 
@@ -265,6 +275,9 @@ func MapStringInterfaceToThresholdProfile(m map[string]any) (*ThresholdProfile, 
 	}
 	tp.EeIDs = InterfaceToStringSlice(m[EeIDs])
 	tp.AttributeIDs = InterfaceToStringSlice(m[AttributeIDs])
+	if v, ok := m[Message].(string); ok {
+		tp.Message = v
+	}
 	return tp, nil
 }
 

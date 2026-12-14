@@ -161,6 +161,21 @@ func (aS *ActionS) scheduleActionProfile(ctx context.Context, crn *cron.Cron, cg
 	return nil
 }
 
+// internalActionProfile returns the ActionProfile used when the profile with the ID is not stored,
+// for the actions which need no configuration (ie: *publishEvent). The profile has no filters and
+// no schedule, being executed once when requested, and it is never stored. Returns nil for any other ID.
+func internalActionProfile(tnt, aPfID string) *utils.ActionProfile {
+	switch aPfID {
+	case utils.MetaPublishEvent:
+		return &utils.ActionProfile{
+			Tenant:  tnt,
+			ID:      aPfID,
+			Actions: []*utils.APAction{{ID: aPfID, Type: aPfID}},
+		}
+	}
+	return nil
+}
+
 // matchingActionProfilesForEvent returns the matched ActionProfiles for the given event
 func (aS *ActionS) matchingActionProfilesForEvent(ctx context.Context, tnt string,
 	evNm utils.MapStorage, aPrflIDs []string, ignoreFilters bool) (aPfs []*utils.ActionProfile, err error) {
@@ -189,11 +204,13 @@ func (aS *ActionS) matchingActionProfilesForEvent(ctx context.Context, tnt strin
 		var aPf *utils.ActionProfile
 		if aPf, err = aS.dm.GetActionProfile(ctx, tnt, aPfID,
 			true, true, utils.NonTransactional); err != nil {
-			if err == utils.ErrNotFound {
-				err = nil
+			if err != utils.ErrNotFound {
+				return
+			}
+			err = nil
+			if aPf = internalActionProfile(tnt, aPfID); aPf == nil {
 				continue
 			}
-			return
 		}
 		if !ignoreFilters {
 			var pass bool
@@ -300,6 +317,12 @@ func (aS *ActionS) scheduledActionsForProfile(ctx context.Context, tnt string, c
 // asapExecuteActions runs the batch under the profile lock. On success it
 // removes the target if its ID was configured in the profile.
 func (aS *ActionS) asapExecuteActions(ctx context.Context, sActs *scheduledActs) error {
+	if internalActionProfile(sActs.tenant, sActs.apID) != nil {
+		if _, err := aS.dm.GetActionProfile(ctx, sActs.tenant, sActs.apID,
+			true, true, utils.NonTransactional); err == utils.ErrNotFound { // internal profile, nothing to lock or store
+			return sActs.Execute(ctx)
+		}
+	}
 	return aS.dm.Guard(ctx, func(ctx context.Context) (err error) {
 		var ap *utils.ActionProfile
 		if ap, err = aS.dm.GetActionProfile(ctx, sActs.tenant, sActs.apID, true, true, utils.NonTransactional); err != nil {

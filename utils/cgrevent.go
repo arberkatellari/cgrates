@@ -96,6 +96,33 @@ func (ev *CGREvent) Clone() (clned *CGREvent) {
 	return
 }
 
+// AsMapStringInterface converts the CGREvent to map[string]any, used to store it as JSON
+func (ev *CGREvent) AsMapStringInterface() map[string]any {
+	return map[string]any{
+		Tenant:  ev.Tenant,
+		ID:      ev.ID,
+		Event:   ev.Event,
+		APIOpts: ev.APIOpts,
+	}
+}
+
+// MapStringInterfaceToCGREvent converts the map[string]any built by AsMapStringInterface to CGREvent
+func MapStringInterfaceToCGREvent(m map[string]any) (ev *CGREvent) {
+	ev = &CGREvent{
+		Tenant:  IfaceAsString(m[Tenant]),
+		ID:      IfaceAsString(m[ID]),
+		Event:   make(map[string]any),
+		APIOpts: make(map[string]any),
+	}
+	if evMp, ok := m[Event].(map[string]any); ok {
+		ev.Event = evMp
+	}
+	if opts, ok := m[APIOpts].(map[string]any); ok {
+		ev.APIOpts = opts
+	}
+	return
+}
+
 // AsDataProvider returns the CGREvent as MapStorage with *opts and *req paths set
 func (cgrEv *CGREvent) AsDataProvider() (ev MapStorage) {
 	return MapStorage{

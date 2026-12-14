@@ -186,6 +186,7 @@ func (sqls *SQLStorage) IsDBEmpty() (bool, error) {
 		utils.TBLRouteProfiles, utils.TBLRateProfiles, utils.TBLRates,
 		utils.TBLRankingProfiles, utils.TBLRankings, utils.TBLTrendProfiles,
 		utils.TBLTrends, utils.TBLSessions, utils.TBLLoadIDs, utils.TBLIndexes,
+		utils.TBLAgentSessions,
 	}
 	for _, tbl := range sqlTables {
 		if !sqls.db.Migrator().HasTable(tbl) {
@@ -806,6 +807,50 @@ func (sqls *SQLStorage) RemoveThresholdDrv(ctx context.Context, tenant, id strin
 		return err
 	}
 	tx.Commit()
+	return
+}
+
+func (sqls *SQLStorage) SetAgentSessionDrv(ctx context.Context, s *utils.CGREvent) (err error) {
+	tx := sqls.db.Begin() // transaction replacing the old row
+	mdl := &AgentSessionJSONMdl{
+		Tenant:       s.Tenant,
+		ID:           s.ID,
+		AgentSession: s.AsMapStringInterface(),
+	}
+	if err = tx.Model(&AgentSessionJSONMdl{}).Where(
+		AgentSessionJSONMdl{Tenant: mdl.Tenant, ID: mdl.ID}).Delete(
+		AgentSessionJSONMdl{}).Error; err != nil {
+		tx.Rollback()
+		return
+	}
+	if err = tx.Save(mdl).Error; err != nil {
+		tx.Rollback()
+		return
+	}
+	tx.Commit()
+	return
+}
+
+func (sqls *SQLStorage) RemoveAgentSessionDrv(ctx context.Context, tenant, id string) (err error) {
+	tx := sqls.db.Begin() // transaction removing the row
+	if err = tx.Model(&AgentSessionJSONMdl{}).Where(&AgentSessionJSONMdl{Tenant: tenant, ID: id}).
+		Delete(&AgentSessionJSONMdl{}).Error; err != nil {
+		tx.Rollback()
+		return err
+	}
+	tx.Commit()
+	return
+}
+
+func (sqls *SQLStorage) GetAgentSessionsDrv(ctx context.Context) (ss []*utils.CGREvent, err error) {
+	var result []*AgentSessionJSONMdl // all the rows
+	if err = sqls.db.Model(&AgentSessionJSONMdl{}).Find(&result).Error; err != nil {
+		return
+	}
+	ss = make([]*utils.CGREvent, 0, len(result))
+	for _, mdl := range result {
+		ss = append(ss, utils.MapStringInterfaceToCGREvent(mdl.AgentSession))
+	}
 	return
 }
 

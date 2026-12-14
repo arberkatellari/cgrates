@@ -601,6 +601,7 @@ func TestThresholdProfileAsMapStringInterface(t *testing.T) {
 				Async:            true,
 				EeIDs:            []string{"EE1"},
 				AttributeIDs:     []string{"attr1"},
+				Message:          "msg1",
 			},
 			want: map[string]any{
 				Tenant:           "cgrates.org",
@@ -615,6 +616,7 @@ func TestThresholdProfileAsMapStringInterface(t *testing.T) {
 				Async:            true,
 				EeIDs:            []string{"EE1"},
 				AttributeIDs:     []string{"attr1"},
+				Message:          "msg1",
 			},
 		},
 		{
@@ -825,5 +827,40 @@ func TestThresholdLockKey(t *testing.T) {
 	result := ThresholdLockKey(tenant, id)
 	if result != expected {
 		t.Errorf("ThresholdLockKey(%q, %q) = %v; want %v", tenant, id, result, expected)
+	}
+}
+
+func TestThresholdProfileMessage(t *testing.T) {
+	tp := &ThresholdProfile{Tenant: "cgrates.org", ID: "TH_1"}
+	if err := tp.Set([]string{Message}, "data:exhausted", false); err != nil {
+		t.Fatal(err)
+	}
+	if tp.Message != "data:exhausted" {
+		t.Errorf("expected message set, received: %q", tp.Message)
+	}
+	if rcv, err := tp.FieldAsInterface([]string{Message}); err != nil {
+		t.Error(err)
+	} else if rcv != "data:exhausted" {
+		t.Errorf("expected %q, received %v", "data:exhausted", rcv)
+	}
+	if clone := tp.Clone(); !reflect.DeepEqual(tp, clone) {
+		t.Errorf("expected %s, received %s", ToJSON(tp), ToJSON(clone))
+	}
+	tp.Merge(&ThresholdProfile{})
+	if tp.Message != "data:exhausted" {
+		t.Errorf("message overwritten by an empty one: %q", tp.Message)
+	}
+	tp.Merge(&ThresholdProfile{Message: "data_quota:valid"})
+	if tp.Message != "data_quota:valid" {
+		t.Errorf("message not merged: %q", tp.Message)
+	}
+	mp := tp.AsMapStringInterface() // the profile as decoded out of JSON
+	if mp[Message] != "data_quota:valid" {
+		t.Errorf("unexpected map: %s", ToJSON(mp))
+	}
+	if rcv, err := MapStringInterfaceToThresholdProfile(mp); err != nil {
+		t.Error(err)
+	} else if rcv.Message != "data_quota:valid" {
+		t.Errorf("unexpected profile: %s", ToJSON(rcv))
 	}
 }

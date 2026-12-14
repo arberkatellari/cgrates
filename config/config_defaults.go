@@ -183,6 +183,7 @@ const CGRATES_CFG_JSON = `
 		"*statFilterIndexes" : {"limit": -1, "ttl": "", "staticTTL": false, "remote":false, "replicate": false, "dbConn": "*default"},
 		"*statQueueProfiles": {"limit": -1, "ttl": "", "staticTTL": false, "remote":false, "replicate":false, "dbConn": "*default"},
 		"*statQueues": {"limit": -1, "ttl": "", "staticTTL": false, "remote":false, "replicate":false, "dbConn": "*default"},
+		"*agentSessions": {"limit": -1, "ttl": "", "staticTTL": false, "remote":false, "replicate":false, "dbConn": "*default"},	// sessions handled by the agents (remote/replicate not supported)
 		"*thresholdFilterIndexes" : {"limit": -1, "ttl": "", "staticTTL": false, "remote":false, "replicate": false, "dbConn": "*default"},
 		"*thresholdProfiles": {"limit": -1, "ttl": "", "staticTTL": false, "remote":false, "replicate":false, "dbConn": "*default"},
 		"*thresholds": {"limit": -1, "ttl": "", "staticTTL": false, "remote":false, "replicate":false, "dbConn": "*default"},
@@ -1253,6 +1254,13 @@ const CGRATES_CFG_JSON = `
 	// "ceApplications": [],					// list of applications in dictionaries wanted to be included in Capability-Exchange. Needed either "app name", "app ID", or "vendor name.app name/ID"
 	"conns": {
 		"*sessions":[{"connIDs":["*birpc_internal"]}]
+		 // "*admins": [			// connections to AdminS for setting the thresholds of the Sy sessions <""|*internal|$rpc_conns_id>
+		 // 	{
+		 // 		"tenant": "",
+	     // 		"filterIDs": [],
+	     // 		"connIDs": []
+	     // 	}
+	     // ],
 		 // "*stats": [			// connections to StatS for reporting session events <""|*internal|$rpc_conns_id>
 		 // 	{
 		 // 		"tenant": "",
@@ -1260,7 +1268,7 @@ const CGRATES_CFG_JSON = `
 	     // 		"connIDs": []
 	     // 	}
 	     // ],
-	     // "*thresholds": [		// connections to ThresholdS for reporting session events <""|*internal|$rpc_conns_id>
+	     // "*thresholds": [		// connections to ThresholdS for reporting session events and for the statuses of the Sy policy counters <""|*internal|$rpc_conns_id>
 	     // 	{
 	     // 		"tenant": "",
 	     // 		"filterIDs": [],
@@ -1981,7 +1989,8 @@ const CGRATES_CFG_JSON = `
 					{"tag": "AttributeIDs", "path": "AttributeIDs", "type": "*variable", "value": "~*req.8"},
 					{"tag": "ActionProfileIDs", "path": "ActionProfileIDs", "type": "*variable", "value": "~*req.9"},
 					{"tag": "Async", "path": "Async", "type": "*variable", "value": "~*req.10"} , 
-					{"tag": "EeIDs", "path": "EeIDs", "type": "*variable", "value": "~*req.11"}
+					{"tag": "EeIDs", "path": "EeIDs", "type": "*variable", "value": "~*req.11"},
+					{"tag": "Message", "path": "Message", "type": "*variable", "value": "~*req.12"}
 				]
 			},
 			{
@@ -2368,7 +2377,7 @@ const CGRATES_CFG_JSON = `
 		{"tag": "OriginRealm", "path": "*rep.Origin-Realm", "type": "*variable",
 			"value": "~*vars.OriginRealm", "mandatory": true},
 		{"tag": "AuthApplicationId", "path": "*rep.Auth-Application-Id", "type": "*variable",
-			 "value": "~*vars.*appid", "mandatory": true},
+			"value": "~*vars.*appid", "mandatory": true},
 		{"tag": "CCRequestType", "path": "*rep.CC-Request-Type", "type": "*variable",
 			"value": "~*req.CC-Request-Type", "mandatory": true},
 		{"tag": "CCRequestNumber", "path": "*rep.CC-Request-Number", "type": "*variable",
@@ -2542,9 +2551,96 @@ const CGRATES_CFG_JSON = `
 		{"tag": "DestinationHost", "path": "*diamreq.Destination-Host", "type": "*variable",
 			"value": "~*req.Origin-Host", "mandatory": true},
 		{"tag": "AuthApplicationId", "path": "*diamreq.Auth-Application-Id", "type": "*variable",
-			 "value": "~*vars.*appid", "mandatory": true},
+			"value": "~*vars.*appid", "mandatory": true},
 		{"tag": "ReAuthRequestType", "path": "*diamreq.Re-Auth-Request-Type", "type": "*constant",
 			"value": "0"}
+	],
+	"*slr": [ // used by DiameterAgent in the request of the Sy Spending-Limit-Request processors, the *cgreq fields of the initial SLR being stored within the Sy session
+		{"tag": "Sy", "path": "*opts.*sy", "type": "*constant", "value": "true"},
+		{"tag": "OriginID", "path": "*opts.*originID", "type": "*variable",
+			"value": "~*req.Session-Id", "mandatory": true},
+		{"tag": "Account", "filters": ["*string:~*req.SL-Request-Type:0"],
+			"path": "*cgreq.Account", "type": "*variable",
+			"value": "~*req.Subscription-Id.Subscription-Id-Data", "mandatory": true},
+		{"tag": "SessionAccount", "filters": ["*string:~*req.SL-Request-Type:1"],
+			"path": "*cgreq.Account", "type": "*variable",
+			"value": "~*vars.Account"}, // account of the Sy session, missing if the session is not known
+		{"tag": "SessionId", "filters": ["*string:~*req.SL-Request-Type:0"],
+			"path": "*cgreq.Session-Id", "type": "*variable",
+			"value": "~*req.Session-Id", "mandatory": true},
+		{"tag": "OriginHost", "filters": ["*string:~*req.SL-Request-Type:0"],
+			"path": "*cgreq.Origin-Host", "type": "*variable",
+			"value": "~*req.Origin-Host", "mandatory": true},
+		{"tag": "OriginRealm", "filters": ["*string:~*req.SL-Request-Type:0"],
+			"path": "*cgreq.Origin-Realm", "type": "*variable",
+			"value": "~*req.Origin-Realm", "mandatory": true},
+		// policies: *opts.*syPolicies.<Policy-Counter-Identifier>.<Policy-Counter-Status>, one *group field per filter of the threshold of the status
+		// default policy, used when the request fields set no *opts.*syPolicies: the status is reported once the DATA balance of the account reaches 0
+		{"tag": "DataExhausted", "filters": ["*notempty:~*cgreq.Account:"],
+			"path": "*opts.*syDefaultPolicies.DATA.EXHAUSTED", "type": "*group",
+			"value": "*lte:~*accounts.<~*cgreq.Account>.Balances[DATA].Units:0"}
+	],
+	"*sla": [ // used by DiameterAgent in the reply of the Sy Spending-Limit-Request processors, before the Policy-Counter-Status-Report fields
+		{"tag": "SessionId", "path": "*rep.Session-Id", "type": "*variable",
+			"value": "~*req.Session-Id", "mandatory": true},
+		{"tag": "AuthApplicationId", "path": "*rep.Auth-Application-Id", "type": "*variable",
+			"value": "~*vars.*appid", "mandatory": true},
+		{"tag": "OriginHost", "path": "*rep.Origin-Host", "type": "*variable",
+			"value": "~*vars.OriginHost", "mandatory": true},
+		{"tag": "OriginRealm", "path": "*rep.Origin-Realm", "type": "*variable",
+			"value": "~*vars.OriginRealm", "mandatory": true},
+		{"tag": "UnknownSessionId", "filters": ["*string:~*cgrep.Error:SESSION_NOT_FOUND"],
+			"path": "*rep.Result-Code", "type": "*constant", "value": "5002", "blocker": true},
+		{"tag": "InvalidSLRequestType", "filters": ["*string:~*cgrep.Error:INVALID_SL_REQUEST_TYPE"],
+			"path": "*rep.Result-Code", "type": "*constant", "value": "5004"},
+		{"tag": "InvalidSLRequestTypeFailedAVP", "filters": ["*string:~*cgrep.Error:INVALID_SL_REQUEST_TYPE"],
+			"path": "*rep.Failed-AVP.SL-Request-Type", "type": "*variable", "value": "~*req.SL-Request-Type", "blocker": true},
+		{"tag": "UnknownPolicyCountersVendorId", "filters": ["*string:~*cgrep.Error:UNKNOWN_POLICY_COUNTERS"],
+			"path": "*rep.Experimental-Result.Vendor-Id", "type": "*constant", "value": "10415"},
+		{"tag": "UnknownPolicyCounters", "filters": ["*string:~*cgrep.Error:UNKNOWN_POLICY_COUNTERS"],
+			"path": "*rep.Experimental-Result.Experimental-Result-Code", "type": "*constant", "value": "5570", "blocker": true},
+		{"tag": "NoAvailablePolicyCountersVendorId", "filters": ["*string:~*cgrep.Error:NO_AVAILABLE_POLICY_COUNTERS"],
+			"path": "*rep.Experimental-Result.Vendor-Id", "type": "*constant", "value": "10415"},
+		{"tag": "NoAvailablePolicyCounters", "filters": ["*string:~*cgrep.Error:NO_AVAILABLE_POLICY_COUNTERS"],
+			"path": "*rep.Experimental-Result.Experimental-Result-Code", "type": "*constant", "value": "4241", "blocker": true},
+		{"tag": "UnableToComply", "filters": ["*notempty:~*cgrep.Error:"],
+			"path": "*rep.Result-Code", "type": "*constant", "value": "5012", "blocker": true},
+		{"tag": "ResultCode", "path": "*rep.Result-Code", "type": "*constant",
+			"value": "2001"}
+	],
+	"*str": [ // used by DiameterAgent in the request of the Sy Session-Termination-Request processors
+		{"tag": "Sy", "path": "*opts.*sy", "type": "*constant", "value": "true"},
+		{"tag": "OriginID", "path": "*opts.*originID", "type": "*variable",
+			"value": "~*req.Session-Id", "mandatory": true}
+	],
+	"*sta": [ // used by DiameterAgent in the reply of the Sy Session-Termination-Request processors
+		{"tag": "SessionId", "path": "*rep.Session-Id", "type": "*variable",
+			"value": "~*req.Session-Id", "mandatory": true},
+		{"tag": "OriginHost", "path": "*rep.Origin-Host", "type": "*variable",
+			"value": "~*vars.OriginHost", "mandatory": true},
+		{"tag": "OriginRealm", "path": "*rep.Origin-Realm", "type": "*variable",
+			"value": "~*vars.OriginRealm", "mandatory": true},
+		{"tag": "UnknownSessionId", "filters": ["*string:~*cgrep.Error:SESSION_NOT_FOUND"],
+			"path": "*rep.Result-Code", "type": "*constant", "value": "5002", "blocker": true},
+		{"tag": "UnableToComply", "filters": ["*notempty:~*cgrep.Error:"],
+			"path": "*rep.Result-Code", "type": "*constant", "value": "5012", "blocker": true},
+		{"tag": "ResultCode", "path": "*rep.Result-Code", "type": "*constant",
+			"value": "2001"}
+	],
+	"*snr": [ // used by DiameterAgent in the reply of the Sy processors building the Spending-Status-Notification-Request, ~*req being the *cgreq fields stored out of the initial SLR
+		{"tag": "Sy", "path": "*opts.*sy", "type": "*constant", "value": "true"},
+		{"tag": "SessionId", "path": "*rep.Session-Id", "type": "*variable",
+			"value": "~*req.Session-Id", "mandatory": true},
+		{"tag": "AuthApplicationId", "path": "*rep.Auth-Application-Id", "type": "*variable",
+			"value": "~*vars.*appid", "mandatory": true},
+		{"tag": "OriginHost", "path": "*rep.Origin-Host", "type": "*variable",
+			"value": "~*vars.OriginHost", "mandatory": true},
+		{"tag": "OriginRealm", "path": "*rep.Origin-Realm", "type": "*variable",
+			"value": "~*vars.OriginRealm", "mandatory": true},
+		{"tag": "DestinationRealm", "path": "*rep.Destination-Realm", "type": "*variable",
+			"value": "~*req.Origin-Realm", "mandatory": true},
+		{"tag": "DestinationHost", "path": "*rep.Destination-Host", "type": "*variable",
+			"value": "~*req.Origin-Host", "mandatory": true}
 	]
 },
 
@@ -2576,6 +2672,13 @@ const CGRATES_CFG_JSON = `
 	"enabled": false,		// starts attribute service: <true|false>
 	"conns": {
 		// "*accounts": [	// connections to AccountS for *topup/*topUpReset action: <""|*internal|$rpc_conns_id>
+		// 	{
+		// 		"tenant": "",
+		// 		"filterIDs": [],
+		// 		"connIDs": ["*internal"]
+		// 	}
+		// ],
+		// "*agents": [		// connections to the agents (ie: DiameterAgent) for *publishEvent action: <""|*internal|$rpc_conns_id>
 		// 	{
 		// 		"tenant": "",
 		// 		"filterIDs": [],

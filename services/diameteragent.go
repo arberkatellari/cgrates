@@ -6,9 +6,12 @@ package services
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 
+	"github.com/cgrates/birpc"
 	"github.com/cgrates/cgrates/agents"
+	"github.com/cgrates/cgrates/commonlisteners"
 	"github.com/cgrates/cgrates/config"
 	"github.com/cgrates/cgrates/engine"
 	"github.com/cgrates/cgrates/servmanager"
@@ -37,32 +40,52 @@ type DiameterAgent struct {
 func (s *DiameterAgent) Start(shutdown *utils.SyncedChan, registry *servmanager.Registry) error {
 	srvDeps, err := registry.WaitForServices(shutdown, utils.StateServiceUP,
 		[]string{
+			utils.CommonListenerS,
 			utils.CapS,
 			utils.ConnManager,
 			utils.CacheS,
 			utils.FilterS,
+			utils.DB,
 		},
 		s.cfg.GeneralCfg().ConnectTimeout)
 	if err != nil {
 		return err
 	}
+	cl := srvDeps[utils.CommonListenerS].(*CommonListenerService).CLS()
 	caps := srvDeps[utils.CapS].(*CapService).Caps()
-	cm := srvDeps[utils.ConnManager].(*ConnManagerService).ConnManager()
+	cms := srvDeps[utils.ConnManager].(*ConnManagerService)
 	fs := srvDeps[utils.FilterS].(*FilterService).FilterS()
 	cacheS := srvDeps[utils.CacheS].(*CacheService)
+	dm := srvDeps[utils.DB].(*DBService).DataManager()
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.start(cacheS.CacheS(), fs, cm, caps, shutdown)
+	return s.start(cl, cacheS.CacheS(), fs, cms, dm, caps, shutdown)
 }
 
-func (s *DiameterAgent) start(cache *engine.CacheS, filterS *engine.FilterS, cm *engine.ConnManager, caps *engine.Caps,
-	shutdown *utils.SyncedChan) error {
+func (s *DiameterAgent) start(cl *commonlisteners.CommonListenerS, cache *engine.CacheS,
+	filterS *engine.FilterS, cms *ConnManagerService, dm *engine.DataManager,
+	caps *engine.Caps, shutdown *utils.SyncedChan) error {
 	var err error
-	s.da, err = agents.NewDiameterAgent(s.cfg, cache, filterS, cm, caps)
+	s.da, err = agents.NewDiameterAgent(s.cfg, cache, filterS, cms.ConnManager(), caps, dm)
 	if err != nil {
 		return err
 	}
+	// AgentV1 methods of DiameterAgent, served over RPC and on the *agents internal connections (ie: *publishEvent action)
+	var srv *birpc.Service // AgentV1 service of DiameterAgent
+	if srv, err = birpc.NewServiceWithMethodsRename(s.da, utils.AgentV1, true,
+		func(oldFn string) (newFn string) {
+			return strings.TrimPrefix(oldFn, "V1")
+		}); err != nil {
+		return err
+	}
+	srv.Methods[utils.Ping] = pingM
+	cl.RpcUnregisterName(utils.AgentV1) // registered by the previous start, on reload
+	if err = cl.RpcRegister(srv); err != nil {
+		return err
+	}
+	cms.AddInternalRoute(utils.DiameterAgent,
+		utils.ConcatenatedKey(utils.MetaInternal, utils.MetaAgents), srv)
 	s.lstnrs = slices.Clone(s.cfg.DiameterAgentCfg().Listeners)
 	s.stopChan = make(chan struct{})
 	go func(d *agents.DiameterAgent) {
@@ -86,28 +109,34 @@ func (s *DiameterAgent) Reload(shutdown *utils.SyncedChan, registry *servmanager
 
 	srvDeps, err := registry.WaitForServices(shutdown, utils.StateServiceUP,
 		[]string{
+			utils.CommonListenerS,
 			utils.CapS,
 			utils.ConnManager,
 			utils.CacheS,
 			utils.FilterS,
+			utils.DB,
 		},
 		s.cfg.GeneralCfg().ConnectTimeout)
 	if err != nil {
 		return err
 	}
+	cl := srvDeps[utils.CommonListenerS].(*CommonListenerService).CLS()
 	caps := srvDeps[utils.CapS].(*CapService).Caps()
-	cm := srvDeps[utils.ConnManager].(*ConnManagerService).ConnManager()
+	cms := srvDeps[utils.ConnManager].(*ConnManagerService)
 	fs := srvDeps[utils.FilterS].(*FilterService).FilterS()
 	cacheS := srvDeps[utils.CacheS].(*CacheService)
-	return s.start(cacheS.CacheS(), fs, cm, caps, shutdown)
+	dm := srvDeps[utils.DB].(*DBService).DataManager()
+	return s.start(cl, cacheS.CacheS(), fs, cms, dm, caps, shutdown)
 }
 
 // Shutdown stops the service
-func (s *DiameterAgent) Shutdown(_ *servmanager.Registry) (err error) {
+func (s *DiameterAgent) Shutdown(registry *servmanager.Registry) (err error) {
 	s.mu.Lock()
 	close(s.stopChan)
 	s.da = nil
 	s.mu.Unlock()
+	cl := registry.Lookup(utils.CommonListenerS).(*CommonListenerService).CLS()
+	cl.RpcUnregisterName(utils.AgentV1)
 	return // no shutdown for the momment
 }
 
