@@ -1946,3 +1946,71 @@ func TestConfigSectionSanityDryRun(t *testing.T) {
 		t.Fatal("dry run changed the original sections")
 	}
 }
+
+func TestConfigSanityDAgentSy(t *testing.T) {
+	cfg := NewDefaultCGRConfig()
+	cfg.diameterAgentCfg = &DiameterAgentCfg{
+		Enabled:   true,
+		Listeners: []DiameterListener{{Network: "tcp", Address: "127.0.0.1:3868"}},
+		Conns:     map[string][]*DynamicConns{},
+		RequestProcessors: []*RequestProcessor{
+			{
+				ID: "sy",
+				RequestFields: []*FCTemplate{ // *opts.*sy set by the default *slr template
+					{Tag: "SLR", Type: utils.MetaTemplate, Value: utils.NewRSRParsersMustCompile(utils.MetaSLR, utils.InfieldSep)},
+				},
+			},
+		},
+	}
+	// only processors setting *opts.*sy do not need SessionS, but they need ThresholdS and AdminS
+	expected := "<DiameterAgent> request processors setting *opts.*sy defined but no ThresholdS connections configured"
+	if err := cfg.checkConfigSanity(); err == nil || err.Error() != expected {
+		t.Errorf("Expecting: %+q  received: %+q", expected, err)
+	}
+	cfg.diameterAgentCfg.Conns[utils.MetaThresholds] = []*DynamicConns{{ConnIDs: []string{utils.MetaInternal}}}
+	expected = "<DiameterAgent> request processors setting *opts.*sy defined but no AdminS connections configured"
+	if err := cfg.checkConfigSanity(); err == nil || err.Error() != expected {
+		t.Errorf("Expecting: %+q  received: %+q", expected, err)
+	}
+	cfg.diameterAgentCfg.Conns[utils.MetaAdminS] = []*DynamicConns{{ConnIDs: []string{utils.MetaInternal}}}
+	expected = "<DiameterAgent> request processors setting *opts.*sy defined but no AccountS connections configured"
+	if err := cfg.checkConfigSanity(); err == nil || err.Error() != expected {
+		t.Errorf("Expecting: %+q  received: %+q", expected, err)
+	}
+	cfg.diameterAgentCfg.Conns[utils.MetaAccounts] = []*DynamicConns{{ConnIDs: []string{utils.MetaInternal}}}
+	// the Sy request processors do not call SessionS
+	expected = "<DiameterAgent> request processor <sy> setting *opts.*sy needs the *none or *dryRun flag"
+	if err := cfg.checkConfigSanity(); err == nil || err.Error() != expected {
+		t.Errorf("Expecting: %+q  received: %+q", expected, err)
+	}
+	cfg.diameterAgentCfg.RequestProcessors[0].Flags = utils.FlagsWithParamsFromSlice([]string{utils.MetaNone})
+	cfg.admS.Enabled = true // one subsystem disabled at a time, the enabled checks run in random order
+	cfg.accountSCfg.Enabled = true
+	expected = "<ThresholdS> not enabled but requested by <DiameterAgent> component"
+	if err := cfg.checkConfigSanity(); err == nil || err.Error() != expected {
+		t.Errorf("Expecting: %+q  received: %+q", expected, err)
+	}
+	cfg.thresholdSCfg.Enabled = true
+	cfg.admS.Enabled = false
+	expected = "<AdminS> not enabled but requested by <DiameterAgent> component"
+	if err := cfg.checkConfigSanity(); err == nil || err.Error() != expected {
+		t.Errorf("Expecting: %+q  received: %+q", expected, err)
+	}
+	cfg.admS.Enabled = true
+	cfg.accountSCfg.Enabled = false
+	expected = "<AccountS> not enabled but requested by <DiameterAgent> component"
+	if err := cfg.checkConfigSanity(); err == nil || err.Error() != expected {
+		t.Errorf("Expecting: %+q  received: %+q", expected, err)
+	}
+	cfg.accountSCfg.Enabled = true
+	if err := cfg.checkConfigSanity(); err != nil {
+		t.Error(err)
+	}
+	// processors not setting *opts.*sy still need SessionS
+	cfg.diameterAgentCfg.RequestProcessors = append(cfg.diameterAgentCfg.RequestProcessors,
+		&RequestProcessor{ID: "gy", Flags: utils.FlagsWithParamsFromSlice([]string{utils.MetaSessionS})})
+	expected = "<DiameterAgent> no SessionS connections defined"
+	if err := cfg.checkConfigSanity(); err == nil || err.Error() != expected {
+		t.Errorf("Expecting: %+q  received: %+q", expected, err)
+	}
+}

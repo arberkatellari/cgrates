@@ -7,9 +7,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cgrates/birpc"
@@ -26,20 +29,33 @@ import (
 )
 
 const (
-	all = "ALL"
-	raa = "RAA"
-	dpa = "DPA"
+	all                   = "ALL"
+	raa                   = "RAA"
+	dpa                   = "DPA"
+	syInitialRequest      = "0"   // SL-Request-Type of the initial SLR
+	syIntermediateRequest = "1"   // SL-Request-Type of the intermediate SLR
+	syTerminateRequest    = "275" // command code of STR
 )
 
-// NewDiameterAgent initializes a new DiameterAgent
+// Sy (TS 29.219) application and commands
+const (
+	syAppID                         uint32 = 16777302 // Sy Application-Id
+	syCmdSpendingLimit              uint32 = 8388635  // Spending-Limit command code
+	syCmdSpendingStatusNotification uint32 = 8388636  // Spending-Status-Notification command code
+
+	syThresholdTTL = 30 * 24 * time.Hour // thresholds of a Sy session stop matching this long after being set
+)
+
+// NewDiameterAgent initializes a new DiameterAgent.
 func NewDiameterAgent(cgrCfg *config.CGRConfig, cache *engine.CacheS, filterS *engine.FilterS,
-	connMgr *engine.ConnManager, caps *engine.Caps) (*DiameterAgent, error) {
+	connMgr *engine.ConnManager, caps *engine.Caps, dm *engine.DataManager) (*DiameterAgent, error) {
 	da := &DiameterAgent{
 		cgrCfg:     cgrCfg,
 		cache:      cache,
 		fltrS:      filterS,
 		connMgr:    connMgr,
 		caps:       caps,
+		dm:         dm,
 		raa:        make(map[string]chan *diam.Message),
 		dpa:        make(map[string]chan *diam.Message),
 		peers:      make(map[string]diam.Conn),
@@ -78,6 +94,11 @@ func NewDiameterAgent(cgrCfg *config.CGRConfig, cache *engine.CacheS, filterS *e
 			procsr.ReplyFields = tpls
 		}
 	}
+	if da.cgrCfg.DiameterAgentCfg().HasProcessorsWithOpt(utils.MetaSy, msgTemplates) {
+		if err := da.restoreSySessions(da.ctx); err != nil {
+			return nil, err
+		}
+	}
 	return da, nil
 }
 
@@ -88,6 +109,8 @@ type DiameterAgent struct {
 	fltrS   *engine.FilterS
 	connMgr *engine.ConnManager
 	caps    *engine.Caps
+	dm      *engine.DataManager // stores the Sy sessions
+	sy      *syIndex            // lookup index of the Sy sessions, nil without *sy request processors
 
 	raaLck     sync.RWMutex
 	raa        map[string]chan *diam.Message
@@ -96,6 +119,7 @@ type DiameterAgent struct {
 	dpaLck     sync.RWMutex
 	dpa        map[string]chan *diam.Message
 	dictionary *dict.Parser // Holds the dictionary to be used by the agent
+	listening  atomic.Bool  // all the listeners are bound
 
 	ctx context.Context
 }
@@ -131,6 +155,8 @@ func (da *DiameterAgent) ListenAndServe(stopChan <-chan struct{}) (err error) {
 		}(srv, lsn)
 	}
 
+	da.listening.Store(true)
+	defer da.listening.Store(false)
 	go da.handleConns(dSM.HandshakeNotify())
 
 	go func() {
@@ -212,10 +238,12 @@ func (da *DiameterAgent) handlers() *sm.StateMachine {
 		dSM.HandleFunc(all, da.handleMessage)
 		dSM.HandleFunc(raa, da.handleRAA)
 		dSM.HandleFunc(dpa, da.handleDPA)
+		dSM.HandleFunc(utils.SNA, da.handleSNA)
 	} else {
 		dSM.HandleFunc(all, func(c diam.Conn, m *diam.Message) { go da.handleMessage(c, m) })
 		dSM.HandleFunc(raa, func(c diam.Conn, m *diam.Message) { go da.handleRAA(c, m) })
 		dSM.HandleFunc(dpa, func(c diam.Conn, m *diam.Message) { go da.handleDPA(c, m) })
+		dSM.HandleFunc(utils.SNA, func(c diam.Conn, m *diam.Message) { go da.handleSNA(c, m) })
 	}
 	return dSM
 }
@@ -286,22 +314,36 @@ func (da *DiameterAgent) handleMessage(c diam.Conn, m *diam.Message) {
 	statConns, _ := engine.GetConnIDs(da.ctx, da.cgrCfg.DiameterAgentCfg().Conns, utils.MetaStats, utils.MetaAny, diamDP, nil, da.fltrS)
 	thrConns, _ := engine.GetConnIDs(da.ctx, da.cgrCfg.DiameterAgentCfg().Conns, utils.MetaThresholds, utils.MetaAny, diamDP, nil, da.fltrS)
 	var processed bool
+	var syReq *syRequest    // Sy data of the message, set by the Sy request processors
+	var syAcntSearched bool // the account of the Sy session was searched already
 	for _, reqProcessor := range da.cgrCfg.DiameterAgentCfg().RequestProcessors {
+		isSyProcessor := da.sy != nil && reqProcessor.HasOpt(utils.MetaSy, nil) // processor setting *opts.*sy
+		// account of the Sy session, for the templates of the messages not carrying it
+		if isSyProcessor && !syAcntSearched {
+			if acntID := da.accountOfSyMessage(m); acntID != utils.EmptyString {
+				reqVars.Map[utils.AccountField] = utils.NewLeafNode(acntID)
+			}
+			syAcntSearched = true
+		}
+		agReq := NewAgentRequest(
+			diamDP, reqVars, cgrRplyNM, rply, opts,
+			reqProcessor.Tenant, da.cgrCfg.GeneralCfg().DefaultTenant,
+			utils.FirstNonEmpty(reqProcessor.Timezone,
+				da.cgrCfg.GeneralCfg().DefaultTimezone),
+			da.cgrCfg, da.cache, da.fltrS, nil)
 		var lclProcessed bool
 		lclProcessed, err = processRequest(
 			da.ctx,
 			reqProcessor,
-			NewAgentRequest(
-				diamDP, reqVars, cgrRplyNM, rply, opts,
-				reqProcessor.Tenant, da.cgrCfg.GeneralCfg().DefaultTenant,
-				utils.FirstNonEmpty(reqProcessor.Timezone,
-					da.cgrCfg.GeneralCfg().DefaultTimezone),
-				da.cgrCfg, da.cache, da.fltrS, nil),
+			agReq,
 			utils.DiameterAgent, da.connMgr,
 			sessConns,
 			statConns,
 			thrConns,
 			da.fltrS)
+		if err == nil && lclProcessed && isSyProcessor && isSyRequest(agReq) {
+			syReq = da.syProcess(reqProcessor, agReq, c, m)
+		}
 		if lclProcessed {
 			processed = lclProcessed
 		}
@@ -326,6 +368,9 @@ func (da *DiameterAgent) handleMessage(c diam.Conn, m *diam.Message) {
 	}
 	a, err := diamAnswer(m, 0, false,
 		rply, da.cgrCfg.GeneralCfg().DefaultTimezone)
+	if err == nil && syReq != nil {
+		a, err = da.syAnswer(syReq, m, a)
+	}
 	if err != nil {
 		utils.Logger.Warning(
 			fmt.Sprintf("<%s> err: %s, replying to message: %+v",
@@ -634,29 +679,7 @@ func (da *DiameterAgent) V1DisconnectPeer(ctx context.Context, args *utils.DPRAr
 		return errors.New("WRONG_DISCONNECT_CAUSE")
 	}
 
-	var conn diam.Conn
-	var key string
-
-	da.peersLck.Lock()
-	if args.RemoteAddr != "" {
-		// Direct lookup by RemoteAddr if provided
-		key = args.RemoteAddr
-		conn = da.peers[key]
-	} else {
-		// Fallback: scan for first connection matching OriginHost+OriginRealm
-		for rAddr, c := range da.peers {
-			meta, ok := smpeer.FromContext(c.Context())
-			if ok &&
-				string(meta.OriginHost) == args.OriginHost &&
-				string(meta.OriginRealm) == args.OriginRealm {
-				key = rAddr
-				conn = c
-				break
-			}
-		}
-	}
-	da.peersLck.Unlock()
-
+	key, conn := da.findPeerConn(args.RemoteAddr, args.OriginHost, args.OriginRealm)
 	if conn == nil {
 		return utils.ErrNotFound
 	}
@@ -709,4 +732,946 @@ func (da *DiameterAgent) V1DisconnectPeer(ctx context.Context, args *utils.DPRAr
 // V1WarnDisconnect is used to implement the sessions.BiRPClient interface
 func (*DiameterAgent) V1WarnDisconnect(context.Context, map[string]any, *string) error {
 	return utils.ErrNotImplemented
+}
+
+// syIndex holds the Sy sessions in memory, indexed by account. DB keeps a copy of
+// the sessions, used only to recover them after a restart.
+type syIndex struct {
+	mu       sync.RWMutex                  // protects sessions and accounts
+	sessions map[string]*utils.CGREvent    // [tenant:Session-Id:Origin-Host]Sy session
+	accounts map[string]utils.StringSet    // [tenant:account]Session-Id:Origin-Host of the account sessions
+	snaLck   sync.Mutex                    // protects sna
+	sna      map[string]chan *diam.Message // Session-Id:Origin-Host => channel of the SNR waiting for its SNA
+}
+
+// newSyIndex initializes an empty syIndex
+func newSyIndex() *syIndex {
+	return &syIndex{
+		sessions: make(map[string]*utils.CGREvent),
+		accounts: make(map[string]utils.StringSet),
+		sna:      make(map[string]chan *diam.Message),
+	}
+}
+
+// getSession returns a copy of the session with the ID (Session-Id:Origin-Host), nil if not found
+func (idx *syIndex) getSession(tnt, sessID string) (s *utils.CGREvent) {
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	if s = idx.sessions[utils.ConcatenatedKey(tnt, sessID)]; s != nil {
+		s = s.Clone()
+	}
+	return
+}
+
+// set adds or replaces the session, moving it to its new account if the account changed.
+// The session must not be changed after being set, get returning copies of it.
+func (idx *syIndex) set(s *utils.CGREvent) {
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+	sessKey := utils.ConcatenatedKey(s.Tenant, s.ID)         // key of the session
+	acntKey := utils.ConcatenatedKey(s.Tenant, syAccount(s)) // key of the account of the session
+	if old, has := idx.sessions[sessKey]; has {
+		idx.unlinkSessionFromAccount(utils.ConcatenatedKey(old.Tenant, syAccount(old)), s.ID)
+	}
+	idx.sessions[sessKey] = s
+	if _, has := idx.accounts[acntKey]; !has {
+		idx.accounts[acntKey] = make(utils.StringSet)
+	}
+	idx.accounts[acntKey].Add(s.ID)
+}
+
+// remove removes the session with the ID (Session-Id:Origin-Host)
+func (idx *syIndex) remove(tnt, sessID string) {
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+	sessKey := utils.ConcatenatedKey(tnt, sessID) // key of the session
+	if s, has := idx.sessions[sessKey]; has {
+		idx.unlinkSessionFromAccount(utils.ConcatenatedKey(s.Tenant, syAccount(s)), sessID)
+		delete(idx.sessions, sessKey)
+	}
+}
+
+// unlinkSessionFromAccount removes the session out of the account sessions, must be called with the lock held
+func (idx *syIndex) unlinkSessionFromAccount(acntKey, sessID string) {
+	sessIDs, has := idx.accounts[acntKey] // sessions of the account
+	if !has {
+		return
+	}
+	sessIDs.Remove(sessID)
+	if sessIDs.Size() == 0 {
+		delete(idx.accounts, acntKey)
+	}
+}
+
+// sessionIDsOfAccount returns the IDs (Session-Id:Origin-Host) of the account sessions
+func (idx *syIndex) sessionIDsOfAccount(tnt, acntID string) []string {
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	return idx.accounts[utils.ConcatenatedKey(tnt, acntID)].AsSlice()
+}
+
+// sySessionID returns the ID of the Sy session the message belongs to: the Session-Id,
+// set by the request fields as *originID, and the Origin-Host of the message concatenated
+func sySessionID(cgrEv *utils.CGREvent, m *diam.Message) (sessID string, err error) {
+	originID := utils.IfaceAsString(cgrEv.APIOpts[utils.MetaOriginID]) // Session-Id of the message
+	if originID == utils.EmptyString {
+		return utils.EmptyString, utils.NewErrMandatoryIeMissing(utils.MetaOriginID)
+	}
+	originHost := avpAsString(m, avp.OriginHost) // Origin-Host of the message, the PCRF
+	if originHost == utils.EmptyString {
+		return utils.EmptyString, utils.NewErrMandatoryIeMissing(utils.OriginHost)
+	}
+	return utils.ConcatenatedKey(originID, originHost), nil
+}
+
+// accountOfSyMessage returns the account of the Sy session the message belongs to, empty if the session is not known
+func (da *DiameterAgent) accountOfSyMessage(m *diam.Message) string {
+	s := da.sy.getSession(da.cgrCfg.GeneralCfg().DefaultTenant, utils.ConcatenatedKey(
+		avpAsString(m, avp.SessionID), avpAsString(m, avp.OriginHost))) // session of the message
+	if s == nil {
+		return utils.EmptyString
+	}
+	return syAccount(s)
+}
+
+// syAccount returns the account the Sy session is attached to
+func syAccount(s *utils.CGREvent) string {
+	return utils.IfaceAsString(s.Event[utils.AccountField])
+}
+
+// sySetStatuses stores the subscribed policy counters with their statuses within the Sy session,
+// in the format of the threshold message, so the session is stored the same way by every DB
+func sySetStatuses(s *utils.CGREvent, statuses map[string]string) {
+	pcStatuses := make([]string, 0, len(statuses)) // <Policy-Counter-Identifier>:<Policy-Counter-Status> pairs
+	for pcID, status := range statuses {
+		pcStatuses = append(pcStatuses, utils.ConcatenatedKey(pcID, status))
+	}
+	s.APIOpts[utils.MetaPolicyCounters] = strings.Join(pcStatuses, utils.InfieldSep)
+}
+
+// syLockKey returns the ID used to lock the Sy session with guardian
+func syLockKey(tnt, sessID string) string {
+	return utils.ConcatenatedKey(utils.MetaSySlSubscriptions, tnt, sessID)
+}
+
+// restoreSySessions recovers the Sy sessions out of DB, only when there are *sy request processors configured.
+func (da *DiameterAgent) restoreSySessions(ctx context.Context) (err error) {
+	var sySess []*utils.CGREvent // sessions stored before the restart
+	if sySess, err = da.dm.GetSySlSubscriptions(ctx); err != nil && err != utils.ErrNotFound {
+		return
+	}
+	da.sy = newSyIndex()
+	for _, s := range sySess {
+		da.sy.set(s)
+	}
+	if len(sySess) != 0 {
+		utils.Logger.Info(fmt.Sprintf("<%s> recovered %d Sy sessions out of DB",
+			utils.DiameterAgent, len(sySess)))
+	}
+	return nil
+}
+
+// syRequest holds the Sy data of a message processed by a *sy request processor
+type syRequest struct {
+	reqProcessor *config.RequestProcessor       // processor which handled the message
+	agReq        *AgentRequest                  // request the reply was built out of
+	session      *utils.CGREvent                // session created or updated by the message, nil otherwise
+	pcIDs        []string                       // Policy-Counter-Identifiers requested by the message, empty for all
+	policies     map[string]map[string][]string // [Policy-Counter-Identifier][Policy-Counter-Status]filters set by the request fields
+	err          error                          // error of the Sy operation, answered by processing the reply fields again
+}
+
+// isSyRequest returns true if the request fields of the processor set *opts.*sy to true
+func isSyRequest(agReq *AgentRequest) (isSy bool) {
+	isSy, _ = utils.IfaceAsBool(agReq.Opts[utils.MetaSy])
+	return
+}
+
+// syProcess handles the Sy session of the message once the request processor processed it.
+// The Sy operation is selected by the message itself (initial SLR, intermediate SLR or STR).
+// The policy counters with their statuses are described by the request fields under *opts.*syPolicies,
+// a threshold being created for every status of the subscribed policy counters when answering the SLR.
+func (da *DiameterAgent) syProcess(reqProcessor *config.RequestProcessor,
+	agReq *AgentRequest, c diam.Conn, m *diam.Message) (syReq *syRequest) {
+	cgrEv := utils.NMAsCGREvent(agReq.CGRRequest, agReq.Tenant, utils.NestingSep, agReq.Opts) // event built by the request fields
+	if cgrEv == nil {                                                                         // no request fields populated
+		cgrEv = &utils.CGREvent{Tenant: agReq.Tenant, Event: make(map[string]any), APIOpts: agReq.Opts}
+	}
+	syReq = &syRequest{reqProcessor: reqProcessor, agReq: agReq}
+	var syOp string // Sy operation requested by the message
+	if syOp, syReq.err = syOperation(m); syReq.err == nil {
+		switch syOp {
+		case syInitialRequest:
+			syReq.session, syReq.err = da.syInitial(cgrEv, c, m)
+		case syIntermediateRequest:
+			syReq.session, syReq.err = da.syIntermediate(cgrEv, m)
+		case syTerminateRequest:
+			syReq.err = da.syTerminate(cgrEv, m)
+		}
+	}
+	if syReq.err == nil && syReq.session != nil {
+		syReq.pcIDs, syReq.err = syPolicyCounterIDs(m)
+	}
+	if syReq.err == nil && syReq.session != nil {
+		syReq.policies, syReq.err = syPolicies(cgrEv.APIOpts)
+	}
+	if syReq.err != nil {
+		syReq.session = nil // nothing to store
+		if syReq.err != utils.ErrSessionNotFound {
+			utils.Logger.Warning(
+				fmt.Sprintf("<%s> processorID: <%s>, Sy error: %s, processing message: %s",
+					utils.DiameterAgent, reqProcessor.ID, syReq.err.Error(), m))
+		}
+	}
+	return
+}
+
+// syOperation returns the Sy operation requested by the message: 0 for the initial SLR,
+// 1 for the intermediate SLR and 275 for the STR, empty for any other message
+func syOperation(m *diam.Message) (op string, err error) {
+	switch m.Header.CommandCode {
+	case diam.SessionTermination:
+		return syTerminateRequest, nil
+	case syCmdSpendingLimit:
+	default:
+		return
+	}
+	var rtAVPs []*diam.AVP // SL-Request-Type AVPs within the SLR
+	if rtAVPs, err = m.FindAVPsWithPath([]any{utils.SLRequestType},
+		dict.UndefinedVendorID); err != nil {
+		return
+	}
+	if len(rtAVPs) == 0 {
+		return utils.EmptyString, utils.NewErrMandatoryIeMissing(utils.SLRequestType)
+	}
+	var rt string // SL-Request-Type of the SLR
+	if rt, err = diamAVPAsString(rtAVPs[0]); err != nil {
+		return
+	}
+	if rt != syInitialRequest && rt != syIntermediateRequest {
+		return utils.EmptyString, fmt.Errorf("unsupported %s: <%s>", utils.SLRequestType, rt)
+	}
+	return rt, nil
+}
+
+// syInitial builds a new Sy session out of the event and the initial SLR.
+// The session is a CGREvent having the Session-Id and the Origin-Host of the SLR concatenated as ID,
+// the fields set by the request fields (*cgreq) as Event and the data used internally
+// (*originID as the Session-Id, peer, policy counter statuses) as APIOpts.
+func (da *DiameterAgent) syInitial(cgrEv *utils.CGREvent, c diam.Conn,
+	m *diam.Message) (s *utils.CGREvent, err error) {
+	var sessID string // Session-Id:Origin-Host of the SLR
+	if sessID, err = sySessionID(cgrEv, m); err != nil {
+		return
+	}
+	if da.sy.getSession(cgrEv.Tenant, sessID) != nil { // TS 29.219 4.5.1.3: the SLR of an existing Sy session must be an intermediate one
+		return nil, utils.ErrInvalidSLRequestType
+	}
+	s = &utils.CGREvent{
+		Tenant:  cgrEv.Tenant,
+		ID:      sessID,
+		Event:   maps.Clone(cgrEv.Event),
+		APIOpts: map[string]any{utils.MetaOriginID: cgrEv.APIOpts[utils.MetaOriginID]},
+	}
+	if syAccount(s) == utils.EmptyString {
+		return nil, utils.NewErrMandatoryIeMissing(utils.AccountField)
+	}
+	if c != nil {
+		if meta, has := smpeer.FromContext(c.Context()); has { // the peer (PCRF or DRA) the SLR came through
+			s.APIOpts[utils.MetaRemoteAddress] = c.RemoteAddr().String()
+			s.APIOpts[utils.MetaRemoteHost] = string(meta.OriginHost)
+			s.APIOpts[utils.MetaRemoteRealm] = string(meta.OriginRealm)
+		}
+	}
+	return
+}
+
+// syIntermediate retrieves the Sy session of the intermediate SLR
+func (da *DiameterAgent) syIntermediate(cgrEv *utils.CGREvent, m *diam.Message) (s *utils.CGREvent, err error) {
+	var sessID string // Session-Id:Origin-Host of the SLR
+	if sessID, err = sySessionID(cgrEv, m); err != nil {
+		return
+	}
+	if s = da.sy.getSession(cgrEv.Tenant, sessID); s == nil {
+		return nil, utils.ErrSessionNotFound
+	}
+	return
+}
+
+// syTerminate removes the Sy session of the STR
+func (da *DiameterAgent) syTerminate(cgrEv *utils.CGREvent, m *diam.Message) (err error) {
+	var sessID string // Session-Id:Origin-Host of the STR
+	if sessID, err = sySessionID(cgrEv, m); err != nil {
+		return
+	}
+	defer da.dm.Lock(syLockKey(cgrEv.Tenant, sessID))()
+	s := da.sy.getSession(cgrEv.Tenant, sessID) // session to be removed
+	if s == nil {
+		return utils.ErrSessionNotFound
+	}
+	return da.removeSySlSubscription(s)
+}
+
+// removeSySlSubscription removes the thresholds of the Sy session and the session itself out of DB
+// and out of memory, must be called with the session locked
+func (da *DiameterAgent) removeSySlSubscription(s *utils.CGREvent) (err error) {
+	if err = da.syRemoveThresholds(s.Tenant,
+		syThresholdIDs(s.ID, syPolicyStatuses(s))); err != nil { // the session is removed anyway, its thresholds having nothing to notify anymore
+		utils.Logger.Warning(
+			fmt.Sprintf("<%s> failed removing the thresholds of Sy session <%s>, err: %s",
+				utils.DiameterAgent, utils.ConcatenatedKey(s.Tenant, s.ID), err.Error()))
+	}
+	if err = da.dm.RemoveSySlSubscription(da.ctx, s.Tenant, s.ID); err != nil &&
+		err != utils.ErrNotFound { // ErrNotFound: removed in the meantime
+		return
+	}
+	da.sy.remove(s.Tenant, s.ID)
+	return nil
+}
+
+// storeSySlSubscription stores the Sy session into DB, for recovery, and into memory,
+// must be called with the session locked
+func (da *DiameterAgent) storeSySlSubscription(s *utils.CGREvent) (err error) {
+	if err = da.dm.SetSySlSubscription(da.ctx, s); err != nil {
+		return
+	}
+	da.sy.set(s)
+	return
+}
+
+// syPolicies returns the policies set by the request fields under *opts.*syPolicies.<Policy-Counter-Identifier>.<Policy-Counter-Status>:
+// the filters of the threshold triggered when the account enters the status. The filters of a status
+// are set by *group fields having the same path, one filter per field. When no *syPolicies are set, the
+// *syDefaultPolicies (set by the default *slr template) are used.
+func syPolicies(opts map[string]any) (policies map[string]map[string][]string, err error) {
+	policies = make(map[string]map[string][]string)
+	optName := utils.MetaSyPolicies // option holding the policies
+	pcsIface, has := opts[optName]  // policy counters set by the request fields
+	if !has {
+		optName = utils.MetaSyDefaultPolicies
+		if pcsIface, has = opts[optName]; !has {
+			return
+		}
+	}
+	pcs, canCast := syAsMap(pcsIface) // [Policy-Counter-Identifier]statuses
+	if !canCast {
+		return nil, fmt.Errorf("cannot cast %s: <%T> to a map", optName, pcsIface)
+	}
+	for pcID, statusesIface := range pcs {
+		statuses, canCast := syAsMap(statusesIface) // [Policy-Counter-Status]filters
+		if !canCast {
+			return nil, fmt.Errorf("cannot cast the statuses of policy counter <%s>: <%T> to a map",
+				pcID, statusesIface)
+		}
+		policies[pcID] = make(map[string][]string, len(statuses))
+		for status, fltrsIface := range statuses {
+			var fltrs []string // filters of the threshold of the status
+			if fltrs, err = utils.IfaceAsStringSlice(fltrsIface); err != nil {
+				return nil, err
+			}
+			if len(fltrs) == 0 {
+				return nil, fmt.Errorf("no filters for status <%s> of policy counter <%s>", status, pcID)
+			}
+			policies[pcID][status] = fltrs
+		}
+	}
+	return
+}
+
+// syAsMap returns the value as map, the request fields building the maps within *opts as MapStorage
+func syAsMap(val any) (mp map[string]any, canCast bool) {
+	switch v := val.(type) {
+	case utils.MapStorage:
+		return v, true
+	case map[string]any:
+		return v, true
+	}
+	return
+}
+
+// syThresholdID returns the ID of the threshold of the policy counter status within the Sy session
+func syThresholdID(sessID, pcID, status string) string {
+	return utils.ConcatenatedKey(utils.MetaSy, sessID, pcID, status)
+}
+
+// syThresholdIDs returns the IDs of the thresholds of the policy counter statuses within the Sy session
+func syThresholdIDs(sessID string, pcStatuses map[string][]string) (thIDs []string) {
+	for pcID, statuses := range pcStatuses {
+		for _, status := range statuses {
+			thIDs = append(thIDs, syThresholdID(sessID, pcID, status))
+		}
+	}
+	return
+}
+
+// syPolicyStatuses returns the statuses of the subscribed policy counters of the Sy session, each having a threshold
+func syPolicyStatuses(s *utils.CGREvent) (pcStatuses map[string][]string) {
+	pcStatuses = make(map[string][]string)
+	pcStatusesStr := utils.IfaceAsString(s.APIOpts[utils.MetaPolicyStatuses]) // <Policy-Counter-Identifier>:<Policy-Counter-Status> pairs
+	if pcStatusesStr == utils.EmptyString {
+		return
+	}
+	for pcStatus := range strings.SplitSeq(pcStatusesStr, utils.InfieldSep) {
+		if pcID, status, has := strings.Cut(pcStatus, utils.ConcatenatedKeySep); has {
+			pcStatuses[pcID] = append(pcStatuses[pcID], status)
+		}
+	}
+	return
+}
+
+// sySetPolicyStatuses stores the statuses of the subscribed policy counters within the Sy session,
+// in the format of the threshold message, so the session is stored the same way by every DB
+func sySetPolicyStatuses(s *utils.CGREvent, pcStatuses map[string][]string) {
+	var pairs []string // <Policy-Counter-Identifier>:<Policy-Counter-Status> pairs
+	for pcID, statuses := range pcStatuses {
+		for _, status := range statuses {
+			pairs = append(pairs, utils.ConcatenatedKey(pcID, status))
+		}
+	}
+	s.APIOpts[utils.MetaPolicyStatuses] = strings.Join(pairs, utils.InfieldSep)
+}
+
+// syConnIDs returns the connections of DiameterAgent towards the subsystem, needed by the Sy request processors
+func (da *DiameterAgent) syConnIDs(connType, tnt string) (conns []string, err error) {
+	if conns, err = engine.GetConnIDs(da.ctx, da.cgrCfg.DiameterAgentCfg().Conns,
+		connType, tnt, utils.MapStorage{}, nil, da.fltrS); err != nil {
+		return
+	}
+	if len(conns) == 0 {
+		return nil, fmt.Errorf("Sy request processors without %s connections", connType)
+	}
+	return
+}
+
+// sySetThresholds creates via AdminS the thresholds of the statuses of the subscribed policy counters,
+// replacing the ones of the previous subscription, and returns the statuses having a threshold together with
+// the current statuses, the ones of the thresholds matching the account. The thresholds trigger the
+// *publishEvent action on every change of the account (no MaxHits), syPublish sending the SNR only when the
+// status differs from the reported one. The current statuses come from the summary of the account sent
+// here, holding the units of its balances without Initial since the account did not change. The SNRs of
+// the actions it triggers are not sent, the statuses being stored before the session is unlocked. Must be
+// called with the session locked.
+func (da *DiameterAgent) sySetThresholds(s *utils.CGREvent, subscribed []string,
+	policies map[string]map[string][]string) (pcStatuses map[string][]string,
+	statuses map[string]string, err error) {
+	var admConns, thdConns, acntConns []string // connections towards AdminS, ThresholdS and AccountS
+	if admConns, err = da.syConnIDs(utils.MetaAdminS, s.Tenant); err != nil {
+		return
+	}
+	if thdConns, err = da.syConnIDs(utils.MetaThresholds, s.Tenant); err != nil {
+		return
+	}
+	if acntConns, err = da.syConnIDs(utils.MetaAccounts, s.Tenant); err != nil {
+		return
+	}
+	oldThIDs := utils.NewStringSet(syThresholdIDs(s.ID, syPolicyStatuses(s))) // thresholds of the previous subscription
+	acntID := syAccount(s)                                                    // account monitored by the thresholds
+	acntFltrs := []string{
+		utils.ConcatenatedKey(utils.MetaString,
+			utils.DynamicDataPrefix+utils.MetaReq+utils.NestingSep+utils.ID, acntID),
+		utils.ConcatenatedKey(utils.MetaString,
+			utils.DynamicDataPrefix+utils.MetaOpts+utils.NestingSep+utils.MetaEventType, utils.MetaAccount),
+		utils.ConcatenatedKey(utils.MetaActivationInterval, utils.MetaNow,
+			utils.PipeSep+time.Now().Add(syThresholdTTL).UTC().Format(time.RFC3339)),
+	} // filters matching the account events, until the thresholds expire
+	pcStatuses = make(map[string][]string, len(subscribed))
+	thPcStatus := make(map[string][2]string) // [threshold ID]policy counter and status of the threshold
+	thIDs := make([]string, 0, len(subscribed))
+	defer func() {
+		if err == nil {
+			return
+		}
+		var newThIDs []string // thresholds created here, removed on failure
+		for _, thID := range thIDs {
+			if !oldThIDs.Has(thID) {
+				newThIDs = append(newThIDs, thID)
+			}
+		}
+		if errRm := da.syRemoveThresholds(s.Tenant, newThIDs); errRm != nil {
+			utils.Logger.Warning(
+				fmt.Sprintf("<%s> failed removing the thresholds of Sy session <%s>, err: %s",
+					utils.DiameterAgent, utils.ConcatenatedKey(s.Tenant, s.ID), errRm.Error()))
+		}
+	}()
+	for _, pcID := range subscribed {
+		for status, fltrs := range policies[pcID] {
+			thID := syThresholdID(s.ID, pcID, status) // threshold of the status
+			var rply string
+			if err = da.connMgr.Call(da.ctx, admConns, utils.AdminSv1SetThresholdProfile,
+				&utils.ThresholdProfileWithAPIOpts{
+					ThresholdProfile: &utils.ThresholdProfile{
+						Tenant:           s.Tenant,
+						ID:               thID,
+						FilterIDs:        append(slices.Clone(acntFltrs), fltrs...),
+						MaxHits:          -1,
+						ActionProfileIDs: []string{utils.MetaPublishEvent},
+						Async:            true,
+						Opts:             map[string]any{utils.OptsSyThresholdID: thID},
+						Message:          utils.ConcatenatedKey(pcID, status),
+					},
+					APIOpts: map[string]any{utils.MetaEventSource: utils.DiameterAgent},
+				}, &rply); err != nil {
+				return
+			}
+			thIDs = append(thIDs, thID)
+			pcStatuses[pcID] = append(pcStatuses[pcID], status)
+			thPcStatus[thID] = [2]string{pcID, status}
+		}
+	}
+	statuses = make(map[string]string, len(subscribed))
+	if len(thIDs) != 0 {
+		var acnt utils.Account // account of the session, its balances giving the current statuses
+		if err = da.connMgr.Call(da.ctx, acntConns, utils.AccountSv1GetAccount,
+			&utils.TenantIDWithAPIOpts{
+				TenantID: &utils.TenantID{Tenant: s.Tenant, ID: acntID},
+				APIOpts:  map[string]any{utils.MetaEventSource: utils.DiameterAgent},
+			}, &acnt); err != nil {
+			return
+		}
+		acntSum := acnt.AsAccountSummary(nil)
+		for _, bs := range acntSum.BalanceSummaries {
+			bs.Initial = nil // the account did not change
+		}
+		var matched []string // thresholds of the current statuses, triggered by the account event
+		if err = da.connMgr.Call(da.ctx, thdConns, utils.ThresholdSv1ProcessEvent,
+			acntSum.AsCGREvent(map[string]any{
+				utils.MetaEventSource:         utils.DiameterAgent,
+				utils.OptsThresholdProfileIDs: thIDs,
+			}), &matched); err != nil {
+			if err.Error() != utils.ErrNotFound.Error() {
+				return
+			}
+			err = nil // the account is in none of the statuses
+		}
+		for _, thID := range matched {
+			if pcStatus, has := thPcStatus[thID]; has {
+				statuses[pcStatus[0]] = pcStatus[1]
+			}
+		}
+	}
+	var oldOnlyThIDs []string // thresholds of the previous subscription only
+	for thID := range oldThIDs {
+		if _, has := thPcStatus[thID]; !has {
+			oldOnlyThIDs = append(oldOnlyThIDs, thID)
+		}
+	}
+	if errRm := da.syRemoveThresholds(s.Tenant, oldOnlyThIDs); errRm != nil { // the new subscription is set already
+		utils.Logger.Warning(
+			fmt.Sprintf("<%s> failed removing the previous thresholds of Sy session <%s>, err: %s",
+				utils.DiameterAgent, utils.ConcatenatedKey(s.Tenant, s.ID), errRm.Error()))
+	}
+	return
+}
+
+// syRemoveThresholds removes the thresholds via AdminS, ignoring the ones removed in the meantime
+func (da *DiameterAgent) syRemoveThresholds(tnt string, thIDs []string) (err error) {
+	if len(thIDs) == 0 {
+		return
+	}
+	var admConns []string // connections towards AdminS
+	if admConns, err = da.syConnIDs(utils.MetaAdminS, tnt); err != nil {
+		return
+	}
+	for _, thID := range thIDs {
+		var rply string
+		if errRm := da.connMgr.Call(da.ctx, admConns, utils.AdminSv1RemoveThresholdProfile,
+			&utils.TenantIDWithAPIOpts{
+				TenantID: &utils.TenantID{Tenant: tnt, ID: thID},
+				APIOpts:  map[string]any{utils.MetaEventSource: utils.DiameterAgent},
+			}, &rply); errRm != nil && errRm.Error() != utils.ErrNotFound.Error() {
+			err = errors.Join(err, errRm)
+		}
+	}
+	return
+}
+
+// syParseMessage adds to the statuses the ones within the threshold message, having
+// the format: <Policy-Counter-Identifier>:<Policy-Counter-Status>[;<Policy-Counter-Identifier>:<Policy-Counter-Status>].
+// The first status of a policy counter is kept, the thresholds being sorted by weight.
+func syParseMessage(msg string, statuses map[string]string) (err error) {
+	if msg == utils.EmptyString {
+		return
+	}
+	for pcStatus := range strings.SplitSeq(msg, utils.InfieldSep) {
+		pcID, status, has := strings.Cut(pcStatus, utils.ConcatenatedKeySep) // policy counter and its status
+		if !has || pcID == utils.EmptyString || status == utils.EmptyString {
+			return fmt.Errorf("invalid policy counter status: <%s> in message: <%s>", pcStatus, msg)
+		}
+		if _, has := statuses[pcID]; !has {
+			statuses[pcID] = status
+		}
+	}
+	return
+}
+
+// syAddReports adds the Policy-Counter-Status-Report AVPs of the statuses to the message
+func syAddReports(m *diam.Message, statuses map[string]string) (err error) {
+	var rptAVP, pcIDAVP, statusAVP *dict.AVP // dictionary definitions of the report AVPs
+	if rptAVP, err = m.Dictionary().FindAVP(m.Header.ApplicationID, utils.PolicyCounterStatusReport); err != nil {
+		return
+	}
+	if pcIDAVP, err = m.Dictionary().FindAVP(m.Header.ApplicationID, utils.PolicyCounterIdentifier); err != nil {
+		return
+	}
+	if statusAVP, err = m.Dictionary().FindAVP(m.Header.ApplicationID, utils.PolicyCounterStatus); err != nil {
+		return
+	}
+	for pcID, status := range statuses {
+		m.NewAVP(rptAVP.Code, avp.Mbit|avp.Vbit, rptAVP.VendorID, &diam.GroupedAVP{AVP: []*diam.AVP{
+			diam.NewAVP(pcIDAVP.Code, avp.Mbit|avp.Vbit, pcIDAVP.VendorID, datatype.UTF8String(pcID)),
+			diam.NewAVP(statusAVP.Code, avp.Mbit|avp.Vbit, statusAVP.VendorID, datatype.UTF8String(status)),
+		}})
+	}
+	return
+}
+
+// syPolicyCounterIDs returns the Policy-Counter-Identifiers requested within the message, without duplicates
+func syPolicyCounterIDs(m *diam.Message) (pcIDs []string, err error) {
+	var pcAVPs []*diam.AVP // Policy-Counter-Identifier AVPs within the message
+	if pcAVPs, err = m.FindAVPsWithPath([]any{utils.PolicyCounterIdentifier},
+		dict.UndefinedVendorID); err != nil {
+		return
+	}
+	for _, pcAVP := range pcAVPs {
+		var pcID string // requested Policy-Counter-Identifier
+		if pcID, err = diamAVPAsString(pcAVP); err != nil {
+			return
+		}
+		if !slices.Contains(pcIDs, pcID) {
+			pcIDs = append(pcIDs, pcID)
+		}
+	}
+	return
+}
+
+// syAnswer applies the Sy subscription rules on the answer built by the *sy request processor:
+// the PCRF subscribes to the requested policy counters (all the available ones if none was requested),
+// the available ones being described by the request fields. The thresholds of the statuses of the
+// subscribed policy counters are set, the reports of their current statuses are added to the answer
+// and the session is stored with them. If a requested policy counter is unknown, there is no policy
+// counter available or the thresholds cannot be set, the reply fields are processed again having the
+// error within *cgrep.Error so the templates can build the error answer, the session staying as it was.
+func (da *DiameterAgent) syAnswer(syReq *syRequest, m, a *diam.Message) (_ *diam.Message, err error) {
+	if syReq.err != nil {
+		return da.syErrorAnswer(syReq, m, syReq.err)
+	}
+	if syReq.session == nil { // nothing to subscribe
+		return a, nil
+	}
+	subscribed := syReq.pcIDs // Policy-Counter-Identifiers the PCRF subscribes to
+	if len(subscribed) == 0 {
+		if len(syReq.policies) == 0 {
+			return da.syErrorAnswer(syReq, m, utils.ErrNoAvailablePolicyCounters)
+		}
+		subscribed = slices.Collect(maps.Keys(syReq.policies))
+	}
+	for _, pcID := range subscribed {
+		if _, has := syReq.policies[pcID]; !has {
+			return da.syErrorAnswer(syReq, m, utils.ErrUnknownPolicyCounters)
+		}
+	}
+	s := syReq.session // session subscribing
+	defer da.dm.Lock(syLockKey(s.Tenant, s.ID))()
+	pcStatuses, statuses, syErr := da.sySetThresholds(s, subscribed, syReq.policies)
+	if syErr != nil {
+		utils.Logger.Warning(
+			fmt.Sprintf("<%s> processorID: <%s>, failed setting the thresholds of Sy session <%s>, err: %s",
+				utils.DiameterAgent, syReq.reqProcessor.ID, utils.ConcatenatedKey(s.Tenant, s.ID), syErr.Error()))
+		return da.syErrorAnswer(syReq, m, syErr)
+	}
+	sySetPolicyStatuses(s, pcStatuses)
+	sySetStatuses(s, statuses) // the current statuses, reported within the SLA
+	if err = syAddReports(a, statuses); err != nil {
+		return
+	}
+	if err = da.storeSySlSubscription(s); err != nil {
+		return
+	}
+	return a, nil
+}
+
+// syErrorAnswer builds the answer of the Sy error, processing the reply fields again having the error within *cgrep.Error
+func (da *DiameterAgent) syErrorAnswer(syReq *syRequest, m *diam.Message, syErr error) (_ *diam.Message, err error) {
+	syReq.agReq.Reply.RemoveAll()
+	syReq.agReq.setCGRReply(nil, syErr)
+	if err = syReq.agReq.SetFields(syReq.reqProcessor.ReplyFields); err != nil {
+		return
+	}
+	return diamAnswer(m, 0, false, syReq.agReq.Reply,
+		da.cgrCfg.GeneralCfg().DefaultTimezone)
+}
+
+// V1Ping answers once all the listeners are bound
+func (da *DiameterAgent) V1Ping(_ context.Context, _ *utils.CGREvent, reply *string) error {
+	if !da.listening.Load() {
+		return utils.NewErrNotConnected(utils.DiameterAgent)
+	}
+	*reply = utils.Pong
+	return nil
+}
+
+// V1PublishEvent informs DiameterAgent about the change of an account, called by ThresholdS via the
+// *publishEvent action. The *thresholdMessage option holds the policy counter statuses of the triggered
+// threshold. A threshold created for a Sy session passes its ID within the *syThresholdID option and notifies
+// only that session, any other threshold notifying every Sy session of the account. The SNR is built by the *sy request processors
+// and sent to the PCRF when the status of a subscribed policy counter changed.
+func (da *DiameterAgent) V1PublishEvent(ctx context.Context, cgrEv *utils.CGREvent, reply *string) (err error) {
+	if da.sy == nil {
+		return utils.ErrNotImplemented
+	}
+	if cgrEv == nil || cgrEv.Event == nil {
+		return utils.NewErrMandatoryIeMissing(utils.Event)
+	}
+	acntID := utils.IfaceAsString(cgrEv.Event[utils.ID]) // ID of the changed account
+	if acntID == utils.EmptyString {
+		return utils.NewErrMandatoryIeMissing(utils.ID)
+	}
+	statuses := make(map[string]string) // statuses within the message of the triggered threshold
+	if err = syParseMessage(utils.IfaceAsString(cgrEv.APIOpts[utils.OptsThresholdMessage]), statuses); err != nil {
+		return
+	}
+	thID := utils.IfaceAsString(cgrEv.APIOpts[utils.OptsSyThresholdID])            // Sy threshold which triggered the event, empty for other thresholds
+	tnt := utils.FirstNonEmpty(cgrEv.Tenant, da.cgrCfg.GeneralCfg().DefaultTenant) // tenant of the account
+	sessIDs := da.sy.sessionIDsOfAccount(tnt, acntID)                              // Sy sessions of the account
+	if len(statuses) == 0 || len(sessIDs) == 0 {                                   // nothing to notify
+		*reply = utils.OK
+		return
+	}
+	var withErrs bool // at least one session failed to be notified
+	for _, sessID := range sessIDs {
+		if err := da.syPublish(tnt, sessID, thID, statuses); err != nil {
+			utils.Logger.Warning(
+				fmt.Sprintf("<%s> failed notifying Sy session <%s> of account <%s>, err: %s",
+					utils.DiameterAgent, sessID, utils.ConcatenatedKey(tnt, acntID), err.Error()))
+			withErrs = true
+		}
+	}
+	if withErrs {
+		return utils.ErrPartiallyExecuted
+	}
+	*reply = utils.OK
+	return
+}
+
+// syPublish sends the SNR of the Sy session if the status of its subscribed policy counters changed,
+// comparing with the statuses last reported to the PCRF. The thresholds trigger on every change of the
+// account, so a change which could not be sent is sent again on the next account change.
+func (da *DiameterAgent) syPublish(tnt, sessID, thID string, statuses map[string]string) (err error) {
+	defer da.dm.Lock(syLockKey(tnt, sessID))()
+	s := da.sy.getSession(tnt, sessID) // copy of the session to be notified
+	if s == nil {                      // removed in the meantime
+		return
+	}
+	pcStatuses := syPolicyStatuses(s) // statuses of the subscribed policy counters, each having a threshold
+	// a threshold created for a Sy session notifies only that session
+	if thID != utils.EmptyString && !slices.Contains(syThresholdIDs(s.ID, pcStatuses), thID) {
+		return
+	}
+	sStatuses := make(map[string]string) // last statuses reported to the PCRF
+	if err := syParseMessage(utils.IfaceAsString(s.APIOpts[utils.MetaPolicyCounters]), sStatuses); err != nil {
+		return err
+	}
+	changed := make(map[string]string) // subscribed Policy-Counter-Identifier => new Policy-Counter-Status
+	for pcID, status := range statuses {
+		if _, subscribed := pcStatuses[pcID]; subscribed && status != sStatuses[pcID] {
+			changed[pcID] = status
+		}
+	}
+	if len(changed) == 0 { // no statuses changed, dont notify
+		return
+	}
+	var resCode uint32    // Result-Code of the SNA
+	var snr *diam.Message // Spending-Status-Notification-Request built by the request processors
+	if snr, err = da.syBuildSNR(s, changed); err == nil {
+		resCode, err = da.sySendSNR(s, snr)
+	}
+	if err == nil {
+		switch resCode {
+		case diam.Success, diam.LimitedSuccess:
+		case diam.UnknownSessionID: // PCRF does not know the session anymore, remove it on our side too
+			utils.Logger.Info(
+				fmt.Sprintf("<%s> SNA with Result-Code: <%d> for Sy session <%s>, removing it",
+					utils.DiameterAgent, resCode, utils.ConcatenatedKey(s.Tenant, sessID)))
+			return da.removeSySlSubscription(s)
+		default:
+			err = fmt.Errorf("SNA with Result-Code: <%d>", resCode)
+		}
+	}
+	if err != nil { // statuses are not updated, the change is sent again on the next account change
+		return
+	}
+	maps.Copy(sStatuses, changed)
+	sySetStatuses(s, sStatuses)
+	return da.storeSySlSubscription(s)
+}
+
+// syBuildSNR builds the Spending-Status-Notification-Request out of the reply fields of
+// the *sy request processors matching *vars.*cmd SNR, the initial SLR of the session being
+// available as *req. The changed statuses are added as reports after the reply fields.
+func (da *DiameterAgent) syBuildSNR(s *utils.CGREvent,
+	changed map[string]string) (snr *diam.Message, err error) {
+	slrFlds := utils.MapStorage(s.Event) // fields stored out of the initial SLR
+	var dApp *dict.App                   // Sy application out of the dictionary
+	if dApp, err = da.dictionary.App(syAppID); err != nil {
+		return
+	}
+	reqVars := &utils.DataNode{
+		Type: utils.NMMapType,
+		Map: map[string]*utils.DataNode{
+			utils.OriginHost:  utils.NewLeafNode(da.cgrCfg.DiameterAgentCfg().OriginHost),
+			utils.OriginRealm: utils.NewLeafNode(da.cgrCfg.DiameterAgentCfg().OriginRealm),
+			utils.ProductName: utils.NewLeafNode(da.cgrCfg.DiameterAgentCfg().ProductName),
+			utils.MetaApp:     utils.NewLeafNode(dApp.Name),
+			utils.MetaAppID:   utils.NewLeafNode(dApp.ID),
+			utils.MetaCmd:     utils.NewLeafNode(utils.SNR),
+		},
+	} // variables available to the templates as *vars
+	cgrRplyNM := &utils.DataNode{Type: utils.NMMapType, Map: map[string]*utils.DataNode{}} // shared *cgrep
+	opts := utils.MapStorage{}                                                             // shared *opts
+	snrNM := utils.NewOrderedNavigableMap()                                                // content of the SNR, shared among processors
+	var processed bool                                                                     // at least one processor built the SNR
+	for _, reqProcessor := range da.cgrCfg.DiameterAgentCfg().RequestProcessors {
+		if !reqProcessor.HasOpt(utils.MetaSy, nil) { // only the Sy request processors build the SNR
+			continue
+		}
+		agReq := NewAgentRequest(
+			slrFlds, reqVars, cgrRplyNM, snrNM, opts,
+			reqProcessor.Tenant, da.cgrCfg.GeneralCfg().DefaultTenant,
+			utils.FirstNonEmpty(reqProcessor.Timezone,
+				da.cgrCfg.GeneralCfg().DefaultTimezone),
+			da.cgrCfg, da.cache, da.fltrS, nil)
+		var lclProcessed bool // the processor built the SNR
+		if lclProcessed, err = processRequest(da.ctx, reqProcessor, agReq,
+			utils.DiameterAgent, da.connMgr, nil, nil, nil, da.fltrS); err != nil {
+			return
+		}
+		if !lclProcessed {
+			continue
+		}
+		processed = true
+		if !reqProcessor.Flags.GetBool(utils.MetaContinue) {
+			break
+		}
+	}
+	if !processed {
+		return nil, fmt.Errorf("no Sy request processor matching %s", utils.SNR)
+	}
+	snr = diam.NewRequest(syCmdSpendingStatusNotification, syAppID, da.dictionary)
+	snr.Header.CommandFlags |= diam.ProxiableFlag
+	if err = updateDiamMsgFromNavMap(snr, snrNM,
+		da.cgrCfg.GeneralCfg().DefaultTimezone); err != nil {
+		return nil, err
+	}
+	if err = syAddReports(snr, changed); err != nil {
+		return nil, err
+	}
+	return
+}
+
+// findPeerConn returns the connection for a peer. It first tries the exact
+// remoteAddress address, then falls back to any live connection whose CER identity
+// (Origin-Host/Origin-Realm) matches, e.g. the same client after a reconnect.
+func (da *DiameterAgent) findPeerConn(remoteAddress, remoteHost, remoteRealm string) (string, diam.Conn) {
+	da.peersLck.Lock()
+	defer da.peersLck.Unlock()
+	if remoteAddress != "" {
+		if c, has := da.peers[remoteAddress]; has {
+			return remoteAddress, c
+		}
+	}
+	for rmtAddr, c := range da.peers {
+		if peer, ok := smpeer.FromContext(c.Context()); ok &&
+			string(peer.OriginHost) == remoteHost &&
+			string(peer.OriginRealm) == remoteRealm {
+			return rmtAddr, c
+		}
+	}
+	return utils.EmptyString, nil
+}
+
+// sySendSNR sends the SNR and waits for its SNA, returning the Result-Code of the SNA
+func (da *DiameterAgent) sySendSNR(s *utils.CGREvent, snr *diam.Message) (resCode uint32, err error) {
+	rmtAddr := utils.IfaceAsString(s.APIOpts[utils.MetaRemoteAddress]) // address of the peer the SLR came through
+	rmtHost := utils.IfaceAsString(s.APIOpts[utils.MetaRemoteHost])    // Origin-Host of the peer
+	rmtRlm := utils.IfaceAsString(s.APIOpts[utils.MetaRemoteRealm])    // Origin-Realm of the peer
+	_, c := da.findPeerConn(rmtAddr, rmtHost, rmtRlm)                  // connection to send the SNR on
+	if c == nil {
+		return 0, fmt.Errorf("no connection towards address <%s> Host <%s> and Realm <%s>", rmtAddr, rmtHost, rmtRlm)
+	}
+	snaCh := make(chan *diam.Message, 1) // receives the SNA
+	da.sy.snaLck.Lock()
+	da.sy.sna[s.ID] = snaCh
+	da.sy.snaLck.Unlock()
+	defer func() {
+		da.sy.snaLck.Lock()
+		delete(da.sy.sna, s.ID)
+		da.sy.snaLck.Unlock()
+	}()
+	if err = writeOnConn(c, snr); err != nil {
+		return
+	}
+	select {
+	case sna := <-snaCh:
+		return syResultCode(sna)
+	case <-time.After(da.cgrCfg.GeneralCfg().ReplyTimeout):
+		return 0, utils.ErrTimedOut
+	}
+}
+
+// handleSNA is used to handle all Spending-Status-Notification-Answers that are received
+func (da *DiameterAgent) handleSNA(_ diam.Conn, m *diam.Message) {
+	if da.sy == nil {
+		return
+	}
+	sessID := utils.ConcatenatedKey(avpAsString(m, avp.SessionID),
+		avpAsString(m, avp.OriginHost)) // Session-Id:Origin-Host of the answered SNR
+	da.sy.snaLck.Lock()
+	snaCh, has := da.sy.sna[sessID] // channel of the SNR waiting for the answer
+	da.sy.snaLck.Unlock()
+	if !has {
+		utils.Logger.Warning(
+			fmt.Sprintf("<%s> unexpected SNA for Sy session <%s>",
+				utils.DiameterAgent, sessID))
+		return
+	}
+	select {
+	case snaCh <- m:
+	default: // duplicate answer, ignore it
+	}
+}
+
+// avpAsString returns the string value of an AVP, empty if missing
+func avpAsString(m *diam.Message, code uint32) (val string) {
+	a, err := m.FindAVP(code, dict.UndefinedVendorID)
+	if err != nil {
+		return
+	}
+	val, _ = diamAVPAsString(a)
+	return
+}
+
+// syResultCode returns the Result-Code or the Experimental-Result-Code of the answer
+func syResultCode(m *diam.Message) (resCode uint32, err error) {
+	var avps []*diam.AVP // AVPs holding the result code
+	if avps, err = m.FindAVPsWithPath([]any{avp.ResultCode}, dict.UndefinedVendorID); err != nil {
+		return
+	}
+	if len(avps) == 0 {
+		if avps, err = m.FindAVPsWithPath([]any{avp.ExperimentalResult, avp.ExperimentalResultCode},
+			dict.UndefinedVendorID); err != nil {
+			return
+		}
+	}
+	if len(avps) == 0 {
+		return 0, utils.NewErrMandatoryIeMissing(utils.ResultCode)
+	}
+	var data any // value of the result code
+	if data, err = diamAVPAsIface(avps[0]); err != nil {
+		return
+	}
+	var isUint bool // the result code has the expected type
+	if resCode, isUint = data.(uint32); !isUint {
+		return 0, fmt.Errorf("invalid result code: <%v>", data)
+	}
+	return
 }

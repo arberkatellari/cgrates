@@ -43,6 +43,7 @@ func (s *DiameterAgent) Start(shutdown *utils.SyncedChan, registry *servmanager.
 			utils.ConnManager,
 			utils.CacheS,
 			utils.FilterS,
+			utils.DB,
 		},
 		s.cfg.GeneralCfg().ConnectTimeout)
 	if err != nil {
@@ -53,16 +54,18 @@ func (s *DiameterAgent) Start(shutdown *utils.SyncedChan, registry *servmanager.
 	cl := srvDeps[utils.CommonListenerS].(*CommonListenerService).CLS()
 	fs := srvDeps[utils.FilterS].(*FilterService).FilterS()
 	cacheS := srvDeps[utils.CacheS].(*CacheService)
+	dm := srvDeps[utils.DB].(*DBService).DataManager()
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.start(cl, cacheS.CacheS(), fs, cms, caps, shutdown)
+	return s.start(cl, cacheS.CacheS(), fs, cms, dm, caps, shutdown)
 }
 
 func (s *DiameterAgent) start(cl *commonlisteners.CommonListenerS, cache *engine.CacheS,
-	filterS *engine.FilterS, cms *ConnManagerService, caps *engine.Caps, shutdown *utils.SyncedChan) error {
+	filterS *engine.FilterS, cms *ConnManagerService, dm *engine.DataManager,
+	caps *engine.Caps, shutdown *utils.SyncedChan) error {
 	var err error
-	s.da, err = agents.NewDiameterAgent(s.cfg, cache, filterS, cms.ConnManager(), caps)
+	s.da, err = agents.NewDiameterAgent(s.cfg, cache, filterS, cms.ConnManager(), caps, dm)
 	if err != nil {
 		return err
 	}
@@ -99,6 +102,7 @@ func (s *DiameterAgent) Reload(shutdown *utils.SyncedChan, registry *servmanager
 			utils.ConnManager,
 			utils.CacheS,
 			utils.FilterS,
+			utils.DB,
 		},
 		s.cfg.GeneralCfg().ConnectTimeout)
 	if err != nil {
@@ -109,7 +113,8 @@ func (s *DiameterAgent) Reload(shutdown *utils.SyncedChan, registry *servmanager
 	cl := srvDeps[utils.CommonListenerS].(*CommonListenerService).CLS()
 	fs := srvDeps[utils.FilterS].(*FilterService).FilterS()
 	cacheS := srvDeps[utils.CacheS].(*CacheService)
-	return s.start(cl, cacheS.CacheS(), fs, cms, caps, shutdown)
+	dm := srvDeps[utils.DB].(*DBService).DataManager()
+	return s.start(cl, cacheS.CacheS(), fs, cms, dm, caps, shutdown)
 }
 
 // Shutdown stops the service

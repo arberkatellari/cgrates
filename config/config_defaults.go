@@ -1254,6 +1254,20 @@ const CGRATES_CFG_JSON = `
 	// "ceApplications": [],					// list of applications in dictionaries wanted to be included in Capability-Exchange. Needed either "app name", "app ID", or "vendor name.app name/ID"
 	"conns": {
 		"*sessions":[{"connIDs":["*birpc_internal"]}]
+		 // "*accounts": [			// connections to AccountS for the account of the Sy sessions, its balances giving the statuses reported in the SLA <""|*internal|$rpc_conns_id>
+		 // 	{
+		 // 		"tenant": "",
+	     // 		"filterIDs": [],
+	     // 		"connIDs": []
+	     // 	}
+	     // ],
+		 // "*admins": [			// connections to AdminS for setting the thresholds of the Sy sessions <""|*internal|$rpc_conns_id>
+		 // 	{
+		 // 		"tenant": "",
+	     // 		"filterIDs": [],
+	     // 		"connIDs": []
+	     // 	}
+	     // ],
 		 // "*stats": [			// connections to StatS for reporting session events <""|*internal|$rpc_conns_id>
 		 // 	{
 		 // 		"tenant": "",
@@ -1261,7 +1275,7 @@ const CGRATES_CFG_JSON = `
 	     // 		"connIDs": []
 	     // 	}
 	     // ],
-	     // "*thresholds": [		// connections to ThresholdS for reporting session events <""|*internal|$rpc_conns_id>
+	     // "*thresholds": [		// connections to ThresholdS for reporting session events and for the statuses of the Sy policy counters <""|*internal|$rpc_conns_id>
 	     // 	{
 	     // 		"tenant": "",
 	     // 		"filterIDs": [],
@@ -2377,7 +2391,7 @@ const CGRATES_CFG_JSON = `
 		{"tag": "OriginRealm", "path": "*rep.Origin-Realm", "type": "*variable",
 			"value": "~*vars.OriginRealm", "mandatory": true},
 		{"tag": "AuthApplicationId", "path": "*rep.Auth-Application-Id", "type": "*variable",
-			 "value": "~*vars.*appid", "mandatory": true},
+			"value": "~*vars.*appid", "mandatory": true},
 		{"tag": "CCRequestType", "path": "*rep.CC-Request-Type", "type": "*variable",
 			"value": "~*req.CC-Request-Type", "mandatory": true},
 		{"tag": "CCRequestNumber", "path": "*rep.CC-Request-Number", "type": "*variable",
@@ -2551,9 +2565,108 @@ const CGRATES_CFG_JSON = `
 		{"tag": "DestinationHost", "path": "*diamreq.Destination-Host", "type": "*variable",
 			"value": "~*req.Origin-Host", "mandatory": true},
 		{"tag": "AuthApplicationId", "path": "*diamreq.Auth-Application-Id", "type": "*variable",
-			 "value": "~*vars.*appid", "mandatory": true},
+			"value": "~*vars.*appid", "mandatory": true},
 		{"tag": "ReAuthRequestType", "path": "*diamreq.Re-Auth-Request-Type", "type": "*constant",
 			"value": "0"}
+	],
+	"*slr": [ // used by DiameterAgent in the request of the Sy Spending-Limit-Request processors, the *cgreq fields of the initial SLR being stored within the Sy session
+		{"tag": "Sy", "path": "*opts.*sy", "type": "*constant", "value": "true"},
+		{"tag": "OriginID", "path": "*opts.*originID", "type": "*variable",
+			"value": "~*req.Session-Id", "mandatory": true},
+		{"tag": "Account", "filters": ["*string:~*req.SL-Request-Type:0"],
+			"path": "*cgreq.Account", "type": "*variable",
+			"value": "~*req.Subscription-Id.Subscription-Id-Data", "mandatory": true},
+		{"tag": "SessionAccount", "filters": ["*string:~*req.SL-Request-Type:1"],
+			"path": "*cgreq.Account", "type": "*variable",
+			"value": "~*vars.Account"}, // account of the Sy session, missing if the session is not known
+		{"tag": "SessionId", "filters": ["*string:~*req.SL-Request-Type:0"],
+			"path": "*cgreq.Session-Id", "type": "*variable",
+			"value": "~*req.Session-Id", "mandatory": true},
+		{"tag": "OriginHost", "filters": ["*string:~*req.SL-Request-Type:0"],
+			"path": "*cgreq.Origin-Host", "type": "*variable",
+			"value": "~*req.Origin-Host", "mandatory": true},
+		{"tag": "OriginRealm", "filters": ["*string:~*req.SL-Request-Type:0"],
+			"path": "*cgreq.Origin-Realm", "type": "*variable",
+			"value": "~*req.Origin-Realm", "mandatory": true},
+		// policies: *opts.*syPolicies.<Policy-Counter-Identifier>.<Policy-Counter-Status>, one *group field per filter of the threshold of the status
+		// default policies, used when the request fields set no *opts.*syPolicies: the status of the DATA balance of the account.
+		// *asm is the account summary, sent by AccountS when the account changes and by DiameterAgent when answering the SLR.
+		// The thresholds match the status the balance is in, DiameterAgent sending the SNR only when it changed. The *noteq filters
+		// skip the account changes which did not change the balance, passing for the summary of the SLR, which holds no Initial
+		{"tag": "DataExhausted", "filters": ["*notempty:~*cgreq.Account:"],
+			"path": "*opts.*syDefaultPolicies.DATA.EXHAUSTED", "type": "*group",
+			"value": "*lte:~*asm.BalanceSummaries.DATA.Units:0"}, // the balance is exhausted
+		{"tag": "DataExhaustedChanged", "filters": ["*notempty:~*cgreq.Account:"],
+			"path": "*opts.*syDefaultPolicies.DATA.EXHAUSTED", "type": "*group",
+			"value": "*noteq:~*req.BalanceSummaries.DATA.Initial:~*req.BalanceSummaries.DATA.Units"},
+		{"tag": "DataValid", "filters": ["*notempty:~*cgreq.Account:"],
+			"path": "*opts.*syDefaultPolicies.DATA.VALID", "type": "*group",
+			"value": "*gt:~*asm.BalanceSummaries.DATA.Units:0"}, // the balance is not exhausted
+		{"tag": "DataValidChanged", "filters": ["*notempty:~*cgreq.Account:"],
+			"path": "*opts.*syDefaultPolicies.DATA.VALID", "type": "*group",
+			"value": "*noteq:~*req.BalanceSummaries.DATA.Initial:~*req.BalanceSummaries.DATA.Units"}
+	],
+	"*sla": [ // used by DiameterAgent in the reply of the Sy Spending-Limit-Request processors, before the Policy-Counter-Status-Report fields
+		{"tag": "SessionId", "path": "*rep.Session-Id", "type": "*variable",
+			"value": "~*req.Session-Id", "mandatory": true},
+		{"tag": "AuthApplicationId", "path": "*rep.Auth-Application-Id", "type": "*variable",
+			"value": "~*vars.*appid", "mandatory": true},
+		{"tag": "OriginHost", "path": "*rep.Origin-Host", "type": "*variable",
+			"value": "~*vars.OriginHost", "mandatory": true},
+		{"tag": "OriginRealm", "path": "*rep.Origin-Realm", "type": "*variable",
+			"value": "~*vars.OriginRealm", "mandatory": true},
+		{"tag": "UnknownSessionId", "filters": ["*string:~*cgrep.Error:SESSION_NOT_FOUND"],
+			"path": "*rep.Result-Code", "type": "*constant", "value": "5002", "blocker": true},
+		{"tag": "InvalidSLRequestType", "filters": ["*string:~*cgrep.Error:INVALID_SL_REQUEST_TYPE"],
+			"path": "*rep.Result-Code", "type": "*constant", "value": "5004"},
+		{"tag": "InvalidSLRequestTypeFailedAVP", "filters": ["*string:~*cgrep.Error:INVALID_SL_REQUEST_TYPE"],
+			"path": "*rep.Failed-AVP.SL-Request-Type", "type": "*variable", "value": "~*req.SL-Request-Type", "blocker": true},
+		{"tag": "UnknownPolicyCountersVendorId", "filters": ["*string:~*cgrep.Error:UNKNOWN_POLICY_COUNTERS"],
+			"path": "*rep.Experimental-Result.Vendor-Id", "type": "*constant", "value": "10415"},
+		{"tag": "UnknownPolicyCounters", "filters": ["*string:~*cgrep.Error:UNKNOWN_POLICY_COUNTERS"],
+			"path": "*rep.Experimental-Result.Experimental-Result-Code", "type": "*constant", "value": "5570", "blocker": true},
+		{"tag": "NoAvailablePolicyCountersVendorId", "filters": ["*string:~*cgrep.Error:NO_AVAILABLE_POLICY_COUNTERS"],
+			"path": "*rep.Experimental-Result.Vendor-Id", "type": "*constant", "value": "10415"},
+		{"tag": "NoAvailablePolicyCounters", "filters": ["*string:~*cgrep.Error:NO_AVAILABLE_POLICY_COUNTERS"],
+			"path": "*rep.Experimental-Result.Experimental-Result-Code", "type": "*constant", "value": "4241", "blocker": true},
+		{"tag": "UnableToComply", "filters": ["*notempty:~*cgrep.Error:"],
+			"path": "*rep.Result-Code", "type": "*constant", "value": "5012", "blocker": true},
+		{"tag": "ResultCode", "path": "*rep.Result-Code", "type": "*constant",
+			"value": "2001"}
+	],
+	"*str": [ // used by DiameterAgent in the request of the Sy Session-Termination-Request processors
+		{"tag": "Sy", "path": "*opts.*sy", "type": "*constant", "value": "true"},
+		{"tag": "OriginID", "path": "*opts.*originID", "type": "*variable",
+			"value": "~*req.Session-Id", "mandatory": true}
+	],
+	"*sta": [ // used by DiameterAgent in the reply of the Sy Session-Termination-Request processors
+		{"tag": "SessionId", "path": "*rep.Session-Id", "type": "*variable",
+			"value": "~*req.Session-Id", "mandatory": true},
+		{"tag": "OriginHost", "path": "*rep.Origin-Host", "type": "*variable",
+			"value": "~*vars.OriginHost", "mandatory": true},
+		{"tag": "OriginRealm", "path": "*rep.Origin-Realm", "type": "*variable",
+			"value": "~*vars.OriginRealm", "mandatory": true},
+		{"tag": "UnknownSessionId", "filters": ["*string:~*cgrep.Error:SESSION_NOT_FOUND"],
+			"path": "*rep.Result-Code", "type": "*constant", "value": "5002", "blocker": true},
+		{"tag": "UnableToComply", "filters": ["*notempty:~*cgrep.Error:"],
+			"path": "*rep.Result-Code", "type": "*constant", "value": "5012", "blocker": true},
+		{"tag": "ResultCode", "path": "*rep.Result-Code", "type": "*constant",
+			"value": "2001"}
+	],
+	"*snr": [ // used by DiameterAgent in the reply of the Sy processors building the Spending-Status-Notification-Request, ~*req being the *cgreq fields stored out of the initial SLR
+		{"tag": "Sy", "path": "*opts.*sy", "type": "*constant", "value": "true"},
+		{"tag": "SessionId", "path": "*rep.Session-Id", "type": "*variable",
+			"value": "~*req.Session-Id", "mandatory": true},
+		{"tag": "AuthApplicationId", "path": "*rep.Auth-Application-Id", "type": "*variable",
+			"value": "~*vars.*appid", "mandatory": true},
+		{"tag": "OriginHost", "path": "*rep.Origin-Host", "type": "*variable",
+			"value": "~*vars.OriginHost", "mandatory": true},
+		{"tag": "OriginRealm", "path": "*rep.Origin-Realm", "type": "*variable",
+			"value": "~*vars.OriginRealm", "mandatory": true},
+		{"tag": "DestinationRealm", "path": "*rep.Destination-Realm", "type": "*variable",
+			"value": "~*req.Origin-Realm", "mandatory": true},
+		{"tag": "DestinationHost", "path": "*rep.Destination-Host", "type": "*variable",
+			"value": "~*req.Origin-Host", "mandatory": true}
 	]
 },
 

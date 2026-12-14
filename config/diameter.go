@@ -174,6 +174,44 @@ func (da DiameterAgentCfg) AsMapInterface() any {
 func (DiameterAgentCfg) SName() string            { return DiameterAgentJSON }
 func (da DiameterAgentCfg) CloneSection() Section { return da.Clone() }
 
+// HasProcessorsWithOpt returns true if the request fields of at least one request processor
+// set the option, the *template fields being looked up within msgTpls
+func (da *DiameterAgentCfg) HasProcessorsWithOpt(opt string, msgTpls FCTemplates) bool {
+	for _, rp := range da.RequestProcessors {
+		if rp.HasOpt(opt, msgTpls) {
+			return true
+		}
+	}
+	return false
+}
+
+// AllProcessorsWithOpt returns true if there are request processors and the request fields of all
+// of them set the option, the *template fields being looked up within msgTpls
+func (da *DiameterAgentCfg) AllProcessorsWithOpt(opt string, msgTpls FCTemplates) bool {
+	for _, rp := range da.RequestProcessors {
+		if !rp.HasOpt(opt, msgTpls) {
+			return false
+		}
+	}
+	return len(da.RequestProcessors) != 0
+}
+
+// HasOpt returns true if one of the request or reply fields, with the templates inflated, sets the opt
+func (rp *RequestProcessor) HasOpt(opt string, msgTpls FCTemplates) bool {
+	optPath := utils.MetaOpts + utils.NestingSep + opt // path of the option within the fields
+	for _, flds := range [][]*FCTemplate{rp.RequestFields, rp.ReplyFields} {
+		if tpls, err := InflateTemplates(slices.Clone(flds), msgTpls); err == nil && tpls != nil {
+			flds = tpls
+		}
+		for _, fld := range flds {
+			if fld.Path == optPath {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Clone returns a deep copy of DiameterAgentCfg
 func (da DiameterAgentCfg) Clone() *DiameterAgentCfg {
 	clone := &DiameterAgentCfg{

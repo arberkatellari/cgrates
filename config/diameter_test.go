@@ -519,3 +519,47 @@ func TestDiameterAgentCloneSection(t *testing.T) {
 		t.Errorf("Expected %v \n but received \n %v", utils.ToJSON(exp), utils.ToJSON(rcv))
 	}
 }
+
+func TestDiameterAgentCfgProcessorsWithOpt(t *testing.T) {
+	msgTpls := FCTemplates{ // templates referenced by the request fields
+		"*tpl": {
+			{Tag: "Opt", Path: utils.MetaOpts + utils.NestingSep + utils.MetaSy, Type: utils.MetaConstant,
+				Value: utils.NewRSRParsersMustCompile("true", utils.InfieldSep)},
+		},
+	}
+	daCfg := &DiameterAgentCfg{}
+	if daCfg.HasProcessorsWithOpt(utils.MetaSy, msgTpls) {
+		t.Error("expected no processors setting the option without request processors")
+	}
+	daCfg.RequestProcessors = []*RequestProcessor{
+		{ID: "rp1", RequestFields: []*FCTemplate{
+			{Tag: "OriginID", Path: utils.MetaCgreq + utils.NestingSep + utils.OriginID, Type: utils.MetaVariable,
+				Value: utils.NewRSRParsersMustCompile("~*req.Session-Id", utils.InfieldSep)},
+		}},
+	}
+	if daCfg.HasProcessorsWithOpt(utils.MetaSy, msgTpls) {
+		t.Error("expected no processors setting the option")
+	}
+	tplFld := &FCTemplate{Tag: "Tpl", Type: utils.MetaTemplate,
+		Value: utils.NewRSRParsersMustCompile("*tpl", utils.InfieldSep)} // field referencing the template
+	daCfg.RequestProcessors = append(daCfg.RequestProcessors,
+		&RequestProcessor{ID: "rp2", RequestFields: []*FCTemplate{tplFld}})
+	if !daCfg.HasProcessorsWithOpt(utils.MetaSy, msgTpls) {
+		t.Error("expected processors setting the option within the template")
+	}
+	if len(daCfg.RequestProcessors[1].RequestFields) != 1 ||
+		daCfg.RequestProcessors[1].RequestFields[0] != tplFld {
+		t.Error("the request fields of the processor should not be changed")
+	}
+	if daCfg.AllProcessorsWithOpt(utils.MetaSy, msgTpls) {
+		t.Error("expected rp1 not setting the option")
+	}
+	// the option set by the reply fields, as the *snr template does
+	daCfg.RequestProcessors[0].ReplyFields = []*FCTemplate{tplFld}
+	if !daCfg.RequestProcessors[0].HasOpt(utils.MetaSy, msgTpls) {
+		t.Error("expected the option set within the reply fields")
+	}
+	if !daCfg.AllProcessorsWithOpt(utils.MetaSy, msgTpls) {
+		t.Error("expected all the processors setting the option")
+	}
+}
