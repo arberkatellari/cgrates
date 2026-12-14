@@ -40,7 +40,7 @@ func (ast *AsteriskAgent) Start(shutdown *utils.SyncedChan, registry *servmanage
 	if err != nil {
 		return
 	}
-	cm := srvDeps[utils.ConnManager].(*ConnManagerService).ConnManager()
+	cms := srvDeps[utils.ConnManager].(*ConnManagerService)
 	caps := srvDeps[utils.CapS].(*CapService).Caps()
 	fs := srvDeps[utils.FilterS].(*FilterService).FilterS()
 
@@ -55,13 +55,15 @@ func (ast *AsteriskAgent) Start(shutdown *utils.SyncedChan, registry *servmanage
 	}
 	ast.stopChan = make(chan struct{})
 	ast.smas = make([]*agents.AsteriskAgent, len(ast.cfg.AsteriskAgentCfg().AsteriskConns))
+	agnts := make([]any, len(ast.smas))                             // agents registered on the AgentV1 service
 	for connIdx := range ast.cfg.AsteriskAgentCfg().AsteriskConns { // Instantiate connections towards asterisk servers
-		if ast.smas[connIdx], err = agents.NewAsteriskAgent(ast.cfg, connIdx, cm, caps, fs); err != nil {
+		if ast.smas[connIdx], err = agents.NewAsteriskAgent(ast.cfg, connIdx, cms.ConnManager(), caps, fs); err != nil {
 			return
 		}
+		agnts[connIdx] = ast.smas[connIdx]
 		go listenAndServe(ast.smas[connIdx], ast.stopChan)
 	}
-	return
+	return cms.AddAgents(utils.AsteriskAgent, agnts...)
 }
 
 // Reload handles the change of config
@@ -71,8 +73,9 @@ func (ast *AsteriskAgent) Reload(shutdown *utils.SyncedChan, registry *servmanag
 }
 
 // Shutdown stops the service
-func (ast *AsteriskAgent) Shutdown(_ *servmanager.Registry) (err error) {
+func (ast *AsteriskAgent) Shutdown(registry *servmanager.Registry) (err error) {
 	ast.shutdown()
+	registry.Lookup(utils.ConnManager).(*ConnManagerService).RemoveAgents(utils.AsteriskAgent)
 	return
 }
 

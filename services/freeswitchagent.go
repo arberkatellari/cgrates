@@ -52,6 +52,9 @@ func (fS *FreeswitchAgent) Start(shutdown *utils.SyncedChan, registry *servmanag
 	if err != nil {
 		return
 	}
+	if err = cms.AddAgents(utils.FreeSWITCHAgent, fS.fS); err != nil {
+		return
+	}
 	go fS.connect(shutdown)
 	return
 }
@@ -76,7 +79,8 @@ func (fS *FreeswitchAgent) connect(shutdown *utils.SyncedChan) {
 }
 
 // Shutdown stops the service
-func (fS *FreeswitchAgent) Shutdown(_ *servmanager.Registry) (err error) {
+func (fS *FreeswitchAgent) Shutdown(registry *servmanager.Registry) (err error) {
+	registry.Lookup(utils.ConnManager).(*ConnManagerService).RemoveAgents(utils.FreeSWITCHAgent)
 	fS.Lock()
 	defer fS.Unlock()
 	err = fS.fS.Shutdown()

@@ -1460,3 +1460,53 @@ func TestV1ExecuteActionsProfileIgnoreFilters(t *testing.T) {
 	}
 
 }
+
+func TestMatchingActionProfilesForEventInternal(t *testing.T) {
+	cfg := config.NewDefaultCGRConfig()
+	locker := engine.NewLocker(cfg)
+	data, _ := engine.NewInternalDB(nil, cfg.DbCfg().Items)
+	dbCM := engine.NewDBConnManager(map[string]engine.DataDB{utils.MetaDefault: data}, cfg.DbCfg())
+	dm := engine.NewDataManager(dbCM, cfg, nil, locker)
+	cacheS := engine.NewCacheS(cfg, nil, nil, nil, locker)
+	dm.SetCache(cacheS)
+	acts := NewActionS(cfg, cacheS, engine.NewFilterS(cfg, nil, dm), dm, nil)
+	evNM := utils.MapStorage{utils.MetaReq: map[string]any{}, utils.MetaOpts: map[string]any{}}
+
+	// not stored: the internal profile is used without being stored
+	exp := []*utils.ActionProfile{{
+		Tenant:  "cgrates.org",
+		ID:      utils.MetaPublishEvent,
+		Actions: []*utils.APAction{{ID: utils.MetaPublishEvent, Type: utils.MetaPublishEvent}},
+	}}
+	if rcv, err := acts.matchingActionProfilesForEvent(context.Background(), "cgrates.org", evNM,
+		[]string{utils.MetaPublishEvent, "UNKNOWN"}, false); err != nil {
+		t.Fatal(err)
+	} else if !reflect.DeepEqual(exp, rcv) {
+		t.Errorf("expected %s, received %s", utils.ToJSON(exp), utils.ToJSON(rcv))
+	}
+	if _, err := dm.GetActionProfile(context.Background(), "cgrates.org", utils.MetaPublishEvent,
+		false, false, utils.NonTransactional); err != utils.ErrNotFound {
+		t.Errorf("expected %v, received %v", utils.ErrNotFound, err)
+	}
+
+	// a stored profile with the same ID is used instead
+	stored := &utils.ActionProfile{
+		Tenant:  "cgrates.org",
+		ID:      utils.MetaPublishEvent,
+		Actions: []*utils.APAction{{ID: "LOG", Type: utils.MetaLog}},
+	}
+	if err := dm.SetActionProfile(context.Background(), stored, true); err != nil {
+		t.Fatal(err)
+	}
+	cacheS.Clear([]string{utils.CacheActionProfiles}) // the missing profile was cached, AdminS clearing it on set
+	if rcv, err := acts.matchingActionProfilesForEvent(context.Background(), "cgrates.org", evNM,
+		[]string{utils.MetaPublishEvent}, false); err != nil {
+		t.Fatal(err)
+	} else if len(rcv) != 1 || rcv[0].Actions[0].ID != "LOG" {
+		t.Errorf("expected the stored profile, received %s", utils.ToJSON(rcv))
+	}
+
+	if rcv := internalActionProfile("cgrates.org", "OTHER"); rcv != nil {
+		t.Errorf("expected nil, received %s", utils.ToJSON(rcv))
+	}
+}

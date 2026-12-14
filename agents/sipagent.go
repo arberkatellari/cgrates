@@ -500,3 +500,8 @@ func (sa *SIPAgent) processRequest(reqProcessor *config.RequestProcessor,
 	}
 	return true, nil
 }
+
+// V1PublishEvent is part of the AgentV1 methods, the event being handled only by the agents implementing it
+func (*SIPAgent) V1PublishEvent(context.Context, *utils.CGREvent, *string) error {
+	return utils.ErrNotImplemented
+}

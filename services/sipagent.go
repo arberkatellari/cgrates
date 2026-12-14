@@ -41,7 +41,7 @@ func (sip *SIPAgent) Start(shutdown *utils.SyncedChan, registry *servmanager.Reg
 	if err != nil {
 		return
 	}
-	cm := srvDeps[utils.ConnManager].(*ConnManagerService).ConnManager()
+	cms := srvDeps[utils.ConnManager].(*ConnManagerService)
 	fs := srvDeps[utils.FilterS].(*FilterService).FilterS()
 	caps := srvDeps[utils.CapS].(*CapService).Caps()
 	cacheS := srvDeps[utils.CacheS].(*CacheService)
@@ -49,8 +49,11 @@ func (sip *SIPAgent) Start(shutdown *utils.SyncedChan, registry *servmanager.Reg
 	sip.mu.Lock()
 	defer sip.mu.Unlock()
 	sip.oldListen = sip.cfg.SIPAgentCfg().Listen
-	sip.sip, err = agents.NewSIPAgent(cm, sip.cfg, cacheS.CacheS(), fs, caps)
+	sip.sip, err = agents.NewSIPAgent(cms.ConnManager(), sip.cfg, cacheS.CacheS(), fs, caps)
 	if err != nil {
+		return
+	}
+	if err = cms.AddAgents(utils.SIPAgent, sip.sip); err != nil {
 		return
 	}
 	go sip.listenAndServe(shutdown)
@@ -79,7 +82,8 @@ func (sip *SIPAgent) Reload(shutdown *utils.SyncedChan, _ *servmanager.Registry)
 }
 
 // Shutdown stops the service
-func (sip *SIPAgent) Shutdown(_ *servmanager.Registry) (err error) {
+func (sip *SIPAgent) Shutdown(registry *servmanager.Registry) (err error) {
+	registry.Lookup(utils.ConnManager).(*ConnManagerService).RemoveAgents(utils.SIPAgent)
 	sip.mu.Lock()
 	defer sip.mu.Unlock()
 	sip.sip.Shutdown()

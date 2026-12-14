@@ -41,7 +41,7 @@ func (rad *RadiusAgent) Start(shutdown *utils.SyncedChan, registry *servmanager.
 	if err != nil {
 		return
 	}
-	cms := srvDeps[utils.ConnManager].(*ConnManagerService).ConnManager()
+	cms := srvDeps[utils.ConnManager].(*ConnManagerService)
 	fs := srvDeps[utils.FilterS].(*FilterService).FilterS()
 	caps := srvDeps[utils.CapS].(*CapService).Caps()
 	cacheS := srvDeps[utils.CacheS].(*CacheService)
@@ -49,7 +49,10 @@ func (rad *RadiusAgent) Start(shutdown *utils.SyncedChan, registry *servmanager.
 	rad.mu.Lock()
 	defer rad.mu.Unlock()
 
-	if rad.rad, err = agents.NewRadiusAgent(rad.cfg, cacheS.CacheS(), fs, cms, caps); err != nil {
+	if rad.rad, err = agents.NewRadiusAgent(rad.cfg, cacheS.CacheS(), fs, cms.ConnManager(), caps); err != nil {
+		return
+	}
+	if err = cms.AddAgents(utils.RadiusAgent, rad.rad); err != nil {
 		return
 	}
 	rad.stopChan = make(chan struct{})
@@ -73,7 +76,8 @@ func (rad *RadiusAgent) Reload(shutdown *utils.SyncedChan, registry *servmanager
 }
 
 // Shutdown stops the service
-func (rad *RadiusAgent) Shutdown(_ *servmanager.Registry) error {
+func (rad *RadiusAgent) Shutdown(registry *servmanager.Registry) error {
+	registry.Lookup(utils.ConnManager).(*ConnManagerService).RemoveAgents(utils.RadiusAgent)
 	if rad.rad == nil {
 		return nil
 	}

@@ -62,6 +62,9 @@ func (ja *JanusAgent) Start(shutdown *utils.SyncedChan, registry *servmanager.Re
 	if err = ja.jA.Connect(); err != nil {
 		return
 	}
+	if err = cms.AddAgents(utils.JanusAgent, ja.jA); err != nil {
+		return
+	}
 
 	cl.RegisterHttpHandler("POST "+ja.cfg.JanusAgentCfg().URL, http.HandlerFunc(ja.jA.CreateSession))
 	cl.RegisterHttpHandler("OPTIONS "+ja.cfg.JanusAgentCfg().URL, http.HandlerFunc(ja.jA.CORSOptions))
@@ -81,7 +84,8 @@ func (ja *JanusAgent) Reload(_ *utils.SyncedChan, _ *servmanager.Registry) (err 
 }
 
 // Shutdown stops the service
-func (ja *JanusAgent) Shutdown(_ *servmanager.Registry) (err error) {
+func (ja *JanusAgent) Shutdown(registry *servmanager.Registry) (err error) {
+	registry.Lookup(utils.ConnManager).(*ConnManagerService).RemoveAgents(utils.JanusAgent)
 	ja.mu.Lock()
 	err = ja.jA.Shutdown()
 	ja.started = false

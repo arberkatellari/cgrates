@@ -278,6 +278,8 @@ func newActioner(ctx context.Context, cgrEv *utils.CGREvent, cfg *config.CGRConf
 		return &actDynamicIP{cfg, connMgr, fltrS, aCfg, tnt, cgrEv}, nil
 	case utils.MetaDynamicAction:
 		return &actDynamicAction{cfg, connMgr, fltrS, aCfg, tnt, cgrEv}, nil
+	case utils.MetaPublishEvent:
+		return &actPublishEvent{tnt, cfg, connMgr, fltrS, aCfg}, nil
 	default:
 		return nil, fmt.Errorf("unsupported action type: <%s>", aCfg.Type)
 

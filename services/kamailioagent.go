@@ -36,16 +36,19 @@ func (kam *KamailioAgent) Start(shutdown *utils.SyncedChan, registry *servmanage
 	if err != nil {
 		return
 	}
-	cm := srvDeps[utils.ConnManager].(*ConnManagerService).ConnManager()
+	cms := srvDeps[utils.ConnManager].(*ConnManagerService)
 	caps := srvDeps[utils.CapS].(*CapService).Caps()
 	fs := srvDeps[utils.FilterS].(*FilterService).FilterS()
 
 	kam.Lock()
 	defer kam.Unlock()
 
-	if kam.kam, err = agents.NewKamailioAgent(kam.cfg, cm,
+	if kam.kam, err = agents.NewKamailioAgent(kam.cfg, cms.ConnManager(),
 		utils.FirstNonEmpty(kam.cfg.KamAgentCfg().Timezone, kam.cfg.GeneralCfg().DefaultTimezone),
 		caps, fs); err != nil {
+		return
+	}
+	if err = cms.AddAgents(utils.KamailioAgent, kam.kam); err != nil {
 		return
 	}
 
@@ -78,7 +81,8 @@ func (kam *KamailioAgent) connect(k *agents.KamailioAgent, shutdown *utils.Synce
 }
 
 // Shutdown stops the service
-func (kam *KamailioAgent) Shutdown(_ *servmanager.Registry) (err error) {
+func (kam *KamailioAgent) Shutdown(registry *servmanager.Registry) (err error) {
+	registry.Lookup(utils.ConnManager).(*ConnManagerService).RemoveAgents(utils.KamailioAgent)
 	kam.Lock()
 	defer kam.Unlock()
 	err = kam.kam.Shutdown()

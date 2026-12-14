@@ -54,6 +54,9 @@ func (dns *DNSAgent) Start(shutdown *utils.SyncedChan, registry *servmanager.Reg
 		dns.dns = nil
 		return
 	}
+	if err = cms.AddAgents(utils.DNSAgent, dns.dns); err != nil {
+		return
+	}
 	dns.stopChan = make(chan struct{})
 	go dns.listenAndServe(dns.stopChan, shutdown)
 	return
@@ -89,6 +92,9 @@ func (dns *DNSAgent) Reload(shutdown *utils.SyncedChan, registry *servmanager.Re
 		dns.dns = nil
 		return
 	}
+	if err = cms.AddAgents(utils.DNSAgent, dns.dns); err != nil {
+		return
+	}
 
 	dns.dns.Lock()
 	defer dns.dns.Unlock()
@@ -107,7 +113,8 @@ func (dns *DNSAgent) listenAndServe(stopChan chan struct{}, shutdown *utils.Sync
 }
 
 // Shutdown stops the service
-func (dns *DNSAgent) Shutdown(_ *servmanager.Registry) (err error) {
+func (dns *DNSAgent) Shutdown(registry *servmanager.Registry) (err error) {
+	registry.Lookup(utils.ConnManager).(*ConnManagerService).RemoveAgents(utils.DNSAgent)
 	if dns.dns == nil {
 		return
 	}
