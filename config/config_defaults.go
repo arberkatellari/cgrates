@@ -2230,6 +2230,13 @@ const CGRATES_CFG_JSON = `
 		// 	}
 		// ],	
 		"*caches": [{"connIDs": ["*internal"]}],
+		// "*thresholds": [		// connections to ThresholdS, receiving the account read by GetAccount: <""|*internal|$rpc_conns_id>
+		// 	{
+		// 		"tenant": "",
+		// 		"filterIDs": [],
+		// 		"connIDs": ["*internal"]
+		// 	}
+		// ],
 		// "*ees": [			// connections to EEs
 		// 	{
 		// 		"tenant": "",
