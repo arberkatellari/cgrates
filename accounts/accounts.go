@@ -313,7 +313,8 @@ func (aS *AccountS) accountDebit(ctx context.Context, acnt *utils.Account, usage
 }
 
 // refundCharges implements the mechanism of refunding the charges into accounts
-func (aS *AccountS) refundCharges(ctx context.Context, tnt string, ecs *utils.EventCharges) (accounts []*utils.Account, err error) {
+func (aS *AccountS) refundCharges(ctx context.Context, tnt string, ecs *utils.EventCharges) (accounts []*utils.Account,
+	initials []utils.AccountBalancesBackup, err error) {
 	acnts := make([]*utils.Account, 0, len(ecs.Accounts))
 	unlocks := make([]func(), 0, len(ecs.Accounts))
 	unlockAll := func() {
@@ -345,9 +346,11 @@ func (aS *AccountS) refundCharges(ctx context.Context, tnt string, ecs *utils.Ev
 		unlocks = append(unlocks, unlock)
 		acntsIdxed[acntID] = qAcnt
 	}
-	acntBkps := make([]utils.AccountBalancesBackup, len(acnts)) // so we can restore in case of issues
+	acntBkps := make([]utils.AccountBalancesBackup, len(acnts))   // so we can restore in case of issues
+	acntBkpsIdxed := make(map[string]utils.AccountBalancesBackup) // the initials of the accounts, before the refund
 	for i, acnt := range acnts {
 		acntBkps[i] = acnt.AccountBalancesBackup()
+		acntBkpsIdxed[acnt.ID] = acntBkps[i]
 	}
 	for _, chrg := range ecs.Charges {
 		acntChrg := ecs.Accounting[chrg.ChargingID]
@@ -378,15 +381,17 @@ func (aS *AccountS) refundCharges(ctx context.Context, tnt string, ecs *utils.Ev
 	for acntID := range alteredAcnts {
 		if err = aS.dm.SetAccount(ctx, acntsIdxed[acntID], false); err != nil {
 			restoreAccounts(ctx, aS.dm, acnts, acntBkps)
-			return
+			return nil, nil, err
 		}
 		accounts = append(accounts, acntsIdxed[acntID])
+		initials = append(initials, acntBkpsIdxed[acntID])
 	}
 	return
 }
 
 // processThreshold will receive the account and send it to ThresholdS to be processed
-func (aS *AccountS) processThresholds(ctx context.Context, origEv *utils.CGREvent, acnt *utils.Account) (tIDs []string, err error) {
+func (aS *AccountS) processThresholds(ctx context.Context, origEv *utils.CGREvent, acnt *utils.Account,
+	initial utils.AccountBalancesBackup) (tIDs []string, err error) {
 	origDP := origEv.AsDataProvider()
 	// Check if ThresholdS should be called
 	if thdS, errThdS := engine.GetBoolOpts(ctx, origEv.Tenant, origDP, nil,
@@ -406,8 +411,8 @@ func (aS *AccountS) processThresholds(ctx context.Context, origEv *utils.CGREven
 		config.ThresholdsProfileIDsDftOpt, utils.OptsThresholdProfileIDs); err != nil {
 		return
 	}
-	// Build the account event for ThresholdS.
-	cgrEv := acnt.AsCGREvent(origEv.APIOpts)
+	// Build the account summary event for ThresholdS.
+	cgrEv := acnt.AsAccountSummary(initial).AsCGREvent(origEv.APIOpts)
 	cgrEv.APIOpts[utils.MetaEventType] = utils.MetaAccount
 	cgrEv.APIOpts[utils.MetaEventSource] = utils.MetaAccounts
 	if len(thdIDs) != 0 {
@@ -423,6 +428,10 @@ func (aS *AccountS) processThresholds(ctx context.Context, origEv *utils.CGREven
 		return nil, utils.NewErrNotConnected(utils.ThresholdS)
 	}
 	//initialize the returned variable
-	err = aS.connMgr.Call(ctx, conns, utils.ThresholdSv1ProcessEvent, cgrEv, &tIDs)
+	if err = aS.connMgr.Call(ctx, conns, utils.ThresholdSv1ProcessEvent, cgrEv, &tIDs); err != nil &&
+		len(thdIDs) == 0 && err.Error() == utils.ErrNotFound.Error() {
+		// ignore not found to not return ErrPartiallyExecuted in calls not asking for specific thresholdIDs to be ran
+		err = nil
+	}
 	return
 }
