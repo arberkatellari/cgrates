@@ -6,14 +6,22 @@ package services
 import (
 	"context"
 	"reflect"
+	"strings"
 
 	"github.com/cgrates/birpc"
 	"github.com/cgrates/cgrates/commonlisteners"
 	"github.com/cgrates/cgrates/utils"
 )
 
-// NewRPCService builds a named RPC service with the standard CGRateS Ping method.
+// NewRPCService builds a named RPC service with the standard CGRateS Ping method. The AgentV1 methods
+// of an agent are its V1 methods without the V1 prefix.
 func NewRPCService(rcvr any, name string) (*birpc.Service, error) {
+	if name == utils.AgentV1 {
+		return birpc.NewServiceWithMethodsRename(rcvr, name, true,
+			func(oldFn string) (newFn string) {
+				return strings.TrimPrefix(oldFn, utils.V1Prfx)
+			})
+	}
 	srv, err := birpc.NewService(rcvr, name, true)
 	if err != nil {
 		return nil, err
@@ -22,11 +30,15 @@ func NewRPCService(rcvr any, name string) (*birpc.Service, error) {
 	return srv, nil
 }
 
-// RegisterRPCService builds a named RPC service with Ping and registers it on cl.
+// RegisterRPCService builds a named RPC service with Ping and registers it on cl. An agent is not
+// registered on cl, which serves the AgentV1 service shared by all the agents (see AddInternalConn).
 func RegisterRPCService(cl *commonlisteners.CommonListenerS, rcvr any, name string) (*birpc.Service, error) {
 	srv, err := NewRPCService(rcvr, name)
 	if err != nil {
 		return nil, err
+	}
+	if name == utils.AgentV1 {
+		return srv, nil
 	}
 	if err := cl.RpcRegister(srv); err != nil {
 		return nil, err
